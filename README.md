@@ -261,21 +261,37 @@ powershell -ExecutionPolicy Bypass -File tools\sign_release.ps1
 - 工具链检测有缓存：如果界面开着的时候才装 WiX，点一次「构建」会重新检测（`detect(refresh=True)`），
   不用重启程序。
 
-## 九、许可
+## 九、许可证
 
-**本仓库代码版权归作者所有，保留所有权利（All rights reserved）。**
-未授予任何使用、复制、修改、分发或再许可的权利。你可以阅读代码、提 Issue、提 PR 讨论，
-但不得商用、不得二次分发、不得改名后重新发布。
+本项目代码以 **GNU General Public License v2.0 或更高版本（GPL-2.0-or-later）** 发布，
+全文见 [LICENSE](LICENSE)。
 
-> 以后想换成 MIT 之类的宽松许可随时可以：放一个 `LICENSE` 文件、把上面这段替换掉即可，
-> 代码本身不用改一行。
+```
+Copyright (C) 2026 CPLCESS12333770010
 
-随包分发的第三方组件**不因本项目而改变许可**：
+This program is free software; you can redistribute it and/or modify
+it under the terms of the GNU General Public License as published by
+the Free Software Foundation; either version 2 of the License, or
+(at your option) any later version.
+```
+
+三条要点：
+
+- 可以自由使用、修改、再分发，**包括商用**
+- 但你分发时，必须同样以 GPL 提供完整源码，保留版权声明与许可文本，且不得附加额外限制
+- 不提供任何担保（GPL 第 15、16 条）
+
+**为什么写 "or later" 而不是死写 v2**：随包分发的 PySide6 / Qt 6 是 **LGPL-3.0**
+（Qt 6 已不再提供 LGPL-2.1 选项）。一个 "GPL-2.0-only" 的项目无法合法地连同 LGPL-3.0
+的 Qt 一起分发；写成 "or later" 就可以按 GPLv3 理解，从而与 LGPLv3 兼容。
+这也是 FSF 推荐的新项目标准写法。
+
+随包分发的第三方组件**不因本项目的 GPL 而改变许可**：
 
 | 组件 | 许可证 | 义务 |
 | --- | --- | --- |
 | PySide6 / Qt6 | LGPL-3.0 | 以动态库形式分发、允许用户替换 Qt（本项目用 onedir，未静态链接） |
-| WiX Toolset | MS-RL | 保留版权声明，不得移除通知 |
+| WiX Toolset | MS-RL | 保留版权声明，不得移除通知；本项目以子进程方式调用 `wix.exe`，属独立程序的聚合分发，未与 GPL 代码链接 |
 | Python 3.13 | PSF License | 保留许可证文本 |
 
 完整文本见打包产物里的 `THIRD-PARTY-NOTICES.txt`。
