@@ -1,0 +1,38 @@
+# 构建产物
+build/
+dist/
+output/
+*.spec.bak
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# PyInstaller
+_internal/
+
+# 本地临时文件
+assets/submit.stdout.bin
+assets/submit.stderr.bin
+assets/gui_check.txt
+assets/item.xml
+*.log
+build_dist.log
+
+# 自检/打包日志（assets 下除图标、公钥、预览图之外的输出）
+assets/*.txt
+assets/*.bmp
+!assets/wix-gui_256.bmp
+
+# 私钥绝对不进仓库
+*.pfx
+*.p12
+*.key
+dist/selfsign/
+
+# 任何密钥/证书备份都不进仓库
+*secret*.asc
+*secret*.gpg
+assets/backup-*
