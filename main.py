@@ -20,8 +20,8 @@ from PySide6.QtGui import QColor, QFont, QIcon, QTextCharFormat, QTextCursor
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QCheckBox, QComboBox, QFileDialog, QFormLayout,
     QGroupBox, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMainWindow, QMessageBox,
-    QPushButton, QPlainTextEdit, QSplitter, QTabWidget, QTableWidget, QTableWidgetItem,
-    QVBoxLayout, QWidget,
+    QPushButton, QPlainTextEdit, QSpinBox, QSplitter, QTabWidget, QTableWidget,
+    QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
 import builder
@@ -103,6 +103,7 @@ class MainWindow(QMainWindow):
         self.setWindowTitle(APP_TITLE)
         self.resize(1080, 760)
         self.entries: list[FileEntry] = []
+        self.last_msi_path: str | None = None
         self.worker: BuildWorker | None = None
         self._license_rtf = ""
 
@@ -388,13 +389,31 @@ class MainWindow(QMainWindow):
         row1.addStretch(1)
         gl.addLayout(row1)
         row2 = QHBoxLayout()
+        self.btn_tables = QPushButton("表编辑器 / 变换…")
+        self.btn_tables.setToolTip("像 Orca 一样直接改 MSI 任意表，或生成 .mst 变换")
+        self.btn_tables.clicked.connect(self.on_open_table_editor)
         self.btn_extract = QPushButton("解包 .msi…")
         self.btn_extract.setToolTip("把安装包里的文件原样提取到指定目录（管理安装，不需要管理员）")
         self.btn_extract.clicked.connect(self.on_extract_msi)
         self.btn_patch = QPushButton("生成增量补丁 .msp…（拿上次的 MSI 做基线）")
         self.btn_patch.clicked.connect(self.on_make_patch)
-        row2.addWidget(self.btn_extract)
+        layer = QHBoxLayout()
+        layer.addWidget(self.btn_tables)
+        layer.addWidget(self.btn_extract)
+        layer.addStretch(1)
+        gl.addLayout(layer)
+        row2 = QHBoxLayout()
+        self.btn_patch = QPushButton("生成增量补丁 .msp…")
+        self.btn_patch.setToolTip("拿上次的 MSI 做基线，当前工程当新版本，产出增量补丁")
+        self.btn_patch.clicked.connect(self.on_make_patch)
         row2.addWidget(self.btn_patch)
+        row2.addWidget(QLabel("补丁序号"))
+        self.spn_seq = QSpinBox()
+        self.spn_seq.setRange(0, 999)
+        self.spn_seq.setValue(1)
+        self.spn_seq.setToolTip("写在 PatchFamily 版本第 4 段（MsiPatchSequence）："
+                               "数值大的补丁取代小的，多个补丁靠它排序")
+        row2.addWidget(self.spn_seq)
         row2.addStretch(1)
         gl.addLayout(row2)
         hint = QLabel("反解回来的文件只有路径没有源文件，点「匹配源文件夹」指向程序目录即可。")
@@ -457,6 +476,12 @@ class MainWindow(QMainWindow):
         if miss:
             self.write("[警告] 还有文件没找到，编译前要手工指定或补上文件。")
 
+    def on_open_table_editor(self) -> None:
+        """Orca 式表编辑器：改任意表、生成 .mst。"""
+        from table_editor import TableEditorDialog
+        dialog = TableEditorDialog(self.last_msi_path, log=self.write, parent=self)
+        dialog.exec()
+
     def on_extract_msi(self) -> None:
         """把 MSI 里的文件解包出来（msiexec /a，不需要管理员）。"""
         path, _ = QFileDialog.getOpenFileName(self, "选择要解包的安装包", str(HERE),
@@ -506,7 +531,8 @@ class MainWindow(QMainWindow):
         self.write(f"[信息] 基线 {baseline}")
         try:
             msp = patch.build_patch_for_project(
-                project, baseline, out, out_dir=DEFAULT_OUT / "patch", log=self.write)
+                project, baseline, out, sequence=self.spn_seq.value(),
+                out_dir=DEFAULT_OUT / "patch", log=self.write)
         except Exception as exc:                      # noqa: BLE001
             self.write(f"[错误] {exc}")
             QMessageBox.critical(self, "补丁生成失败", str(exc))
@@ -804,6 +830,7 @@ class MainWindow(QMainWindow):
         self.refresh_tool_state()
         if ok:
             size = os.path.getsize(payload) / 1024 if os.path.isfile(payload) else 0
+            self.last_msi_path = payload
             self.write("=" * 60)
             self.write(f"[成功] {payload}（{size:,.0f} KB）")
             self.statusBar().showMessage(f"构建成功：{payload}")

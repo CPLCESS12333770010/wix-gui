@@ -38,7 +38,7 @@ PATCH_WXS = """<?xml version="1.0" encoding="utf-8"?>
     <Media Id="1" Cabinet="patch.cab" EmbedCab="yes">
       <PatchBaseline Id="{baseline_id}" BaselineFile="{baseline}" UpdateFile="{update}" />
     </Media>
-    <PatchFamily Id="fam_{family}" Version="{version}" />
+    <PatchFamily Id="fam_{family}" Version="{version}"{family_attrs} />
   </Patch>
 </Wix>
 """
@@ -52,6 +52,14 @@ def _escape(text: str) -> str:
     return generator.escape(text or "")
 
 
+def _family_version(version: str, sequence: int) -> str:
+    """PatchFamily/@Version 必须是 x.x.x.x，第 4 段用补丁序号，数值大的排在后面。"""
+    parts = [p for p in (version or "1.0.0").split(".") if p.isdigit()][:3]
+    while len(parts) < 3:
+        parts.append("0")
+    return ".".join(parts) + f".{max(0, int(sequence))}"
+
+
 def build_patch(
     baseline_msi: str | Path,
     update_msi: str | Path,
@@ -62,10 +70,19 @@ def build_patch(
     manufacturer: str = "",
     description: str = "",
     product_name: str = "",
+    sequence: int = 1,
+    supersede: bool = True,
+    family_id: str = "",
     work_dir: str | Path | None = None,
     log=print,
 ) -> Path:
-    """把两个 MSI 的差量打成 .msp，返回产物路径。"""
+    """把两个 MSI 的差量打成 .msp，返回产物路径。
+
+    sequence 是补丁在「补丁链」里的序号：数值大的补丁会取代（supersede）小的，
+    有了它多个补丁才能按顺序叠加而不打架——这就是多补丁事务/排序的基础。
+    family_id 必须同一个产品线一致（默认由 UpgradeCode 派生），否则补丁之间
+    认不出彼此属于同一族，排序就失效。
+    """
     baseline = Path(baseline_msi).resolve()
     update = Path(update_msi).resolve()
     msp = Path(out_msp).resolve()
@@ -86,6 +103,10 @@ def build_patch(
     scratch.mkdir(parents=True, exist_ok=True)
 
     wxs = scratch / "patch.wxs"
+    # 补丁排序靠 PatchFamily/@Version（它会被写进 MsiPatchSequence.Sequence，
+    # 必须是 x.x.x.x 四段），第 4 段就是补丁序号；Supersede=yes 表示新补丁取代旧补丁。
+    family_attrs = ' Supersede="yes"' if supersede else ""
+    family_version = _family_version(version, sequence)
     wxs.write_text(
         PATCH_WXS.format(
             patch_code=_new_guid(),
@@ -96,8 +117,9 @@ def build_patch(
             baseline_id="RTM",
             baseline=str(baseline),
             update=str(update),
-            family=uuid.uuid4().hex[:8].upper(),
-            version=version or "1.0.0",
+            family=family_id or uuid.uuid4().hex[:16].upper(),
+            version=family_version,
+            family_attrs=family_attrs,
         ),
         encoding="utf-8",
     )
@@ -129,6 +151,7 @@ def build_patch_for_project(
     baseline_msi: str | Path,
     out_msp: str | Path,
     *,
+    sequence: int = 1,
     out_dir: str | Path | None = None,
     log=print,
 ) -> Path:
@@ -171,6 +194,8 @@ def build_patch_for_project(
         manufacturer=project.manufacturer,
         description=f"{project.product_name} 增量更新到 {project.version}",
         product_name=project.product_name,
+        sequence=sequence,
+        family_id=uuid.uuid5(uuid.NAMESPACE_OID, project.upgrade_code.upper()).hex[:16].upper(),
         work_dir=work,
         log=log,
     )

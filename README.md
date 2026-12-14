@@ -193,6 +193,26 @@ wix-gui releases <wix-gui@users.noreply.github.com>
 > 版本升级行为另有下拉框「版本迁移」：阻止降级（默认）/ 允许同版本重装 / 允许降级覆盖，
 > 对应 `MajorUpgrade` 的 `AllowSameVersionUpgrades`、`AllowDowngrades`。
 
+### 表编辑器（Orca 那种）/ .mst 变换 / 补丁序号
+
+| 入口 | 能力 |
+| --- | --- |
+| **表编辑器 / 变换…** | 打开任意 MSI，左边列出全部表（Property、Directory、Component、File、Registry、CustomAction…），右边双击就能改；改完「保存到副本」按主键做 INSERT / UPDATE / DELETE 并提交。原始文件不动 |
+| 同对话框的 **生成 .mst 变换…** | 选「参照包 → 改后包」，用 `MsiDatabaseGenerateTransform` 生成 `.mst`，安装时用 `msiexec /i 包.msi TRANSFORMS=xxx.mst` 套上去 |
+| 补丁区的 **补丁序号** | 写进 `PatchFamily/@Version` 的第 4 段（对应 MSI 的 `MsiPatchSequence` 表），配合 `Supersede="yes"`，多个补丁才能按顺序叠加、新补丁取代旧补丁 |
+
+三条边界，先讲清楚省得踩：
+
+- 表编辑器按**主键**定位行，没有主键的表（少数链接表）只给看、不给存。
+- `.mst` 只承载**表数据**差异，改文件内容/加文件它做不到——那类需求用 `.msp`。
+  而且变换是「安装时生效」的，把变换永久写进 MSI 副本这一步，Windows Installer
+  本身限制很多（本机实测提交返回 1627），所以工具只负责**生成**，套用交给 msiexec。
+- 补丁排序能解决「谁来取代谁」，但一次事务里连打多个补丁的完整编排
+  （patch sequencing across products）仍需按 `MsiPatchSequence` 手工规划。
+
+测试：`python tools\tables_test.py`（11 项：读表/改表/.mst/补丁序号）、
+`python tools\table_editor_test.py`（界面冒烟）。
+
 ### 可视化编辑已有的 .wxs
 
 右上多了第三个页签 **XML 预览**，底部工具栏也有 **导入 .wxs…**：
@@ -240,6 +260,8 @@ wix-gui\
 ├─ main.py            # Qt6 窗口层：3 个面板 + 3 个页签 + 事件 + BuildWorker(QThread)
 ├─ generator.py       # 纯数据 → XML，无 Qt 依赖（Project/FileEntry → wxs，parse_wxs 反解）
 ├─ msi_import.py      # 现成 MSI 反解：ctypes 直调 msi.dll，读 Property/Directory/File/… + 匹配源文件夹
+├─ msi_tables.py      # 任意表读写（Orca 式）+ .mst 变换生成/应用
+├─ table_editor.py    # 表编辑器对话框（Qt）
 ├─ patch.py           # .msp 增量补丁：读基线 ProductCode → 编新包 → PatchBaseline 差分
 ├─ builder.py         # 工具链探测 + 子进程编译，无 Qt 依赖
 ├─ selftest.py        # 命令行端到端：wxs → msi
@@ -250,6 +272,8 @@ wix-gui\
 ├─ tools\msi_import_test.py  # 现成 MSI 反解回归（14 项断言）
 ├─ tools\patch_module_test.py # 两版 MSI → .msp 补丁回归
 ├─ tools\extract_test.py     # MSI 解包回归
+├─ tools\tables_test.py      # 任意表读写 + .mst + 补丁序号（11 项）
+├─ tools\table_editor_test.py # 表编辑器界面冒烟
 ├─ CMakeLists.txt     # check / run / test / dist 四个伪目标
 ├─ run.bat            # 双击启动
 ├─ tools\             # make_dist.py / make_src.py / sign_release.ps1 / gen_guid.pl
@@ -271,6 +295,8 @@ python tools\roundtrip_test.py   # wxs 反向解析后再编译
 python tools\msi_import_test.py  # 现成 MSI 反解（14 项断言）
 python tools\patch_module_test.py # 两版 MSI 打 .msp 增量补丁
 python tools\extract_test.py     # MSI 解包后核对文件与内容
+python tools\tables_test.py      # 任意表读写 / .mst / 补丁序号
+python tools\table_editor_test.py # 表编辑器界面冒烟（离屏）
 $env:QT_QPA_PLATFORM='offscreen'; python ui_selftest.py   # 界面按钮链路
 ```
 

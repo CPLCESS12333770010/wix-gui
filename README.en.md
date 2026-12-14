@@ -113,6 +113,29 @@ Get-FileHash .\wix-gui-win64.zip -Algorithm SHA256
 
 ---
 
+### Table editor (Orca-style) / .mst transforms / patch sequencing
+
+| Entry | What it does |
+| --- | --- |
+| **Table editor / transform…** | Opens any MSI and lists every table (Property, Directory, Component, File, Registry, CustomAction…). Double-click a cell to edit, then *Save to a copy*: INSERT / UPDATE / DELETE are applied by primary key and committed. The original file is never touched |
+| **Create .mst transform…** (same dialog) | Pick *reference package → changed package*; `MsiDatabaseGenerateTransform` writes the `.mst`, applied at install time with `msiexec /i app.msi TRANSFORMS=xxx.mst` |
+| **Patch sequence** spinner | Written as the 4th part of `PatchFamily/@Version` (the `MsiPatchSequence` column). Together with `Supersede="yes"` this orders multiple patches and lets a newer one replace older ones |
+
+Three boundaries worth knowing before you rely on them:
+
+- Rows are located by **primary key**; tables without one are read-only here.
+- A `.mst` carries **table data only** — it cannot change or add files, that is what `.msp`
+  is for. And transforms take effect *at install time*; committing one into an MSI copy is
+  heavily restricted by Windows Installer itself (1627 on this machine), so the tool
+  **generates** transforms and leaves applying them to msiexec.
+- Sequencing orders patches, but a fully choreographed multi-patch transaction still needs
+  manual planning of `MsiPatchSequence`.
+
+Tests: `python tools\tables_test.py` (11 assertions), `python tools\table_editor_test.py`
+(offscreen UI smoke test).
+
+---
+
 ### Open an existing MSI / ship an incremental patch
 
 Both live in the **Existing package / upgrade patch** box on the *Advanced* tab.
@@ -180,6 +203,8 @@ wix-gui\
 ├─ main.py            # Qt window layer: panels, events, BuildWorker (QThread)
 ├─ generator.py       # pure data → XML, no Qt (Project/FileEntry → wxs, and parse_wxs)
 ├─ msi_import.py      # decompile an existing MSI via ctypes + msi.dll, plus source matching
+├─ msi_tables.py      # any-table read/write (Orca-style) + .mst generate/apply
+├─ table_editor.py    # table editor dialog (Qt)
 ├─ patch.py           # .msp patches: reuse baseline ProductCode, diff two packages
 ├─ builder.py         # toolchain detection + subprocess builds, no Qt
 ├─ selftest.py        # command line end-to-end: wxs → msi
@@ -190,6 +215,8 @@ wix-gui\
 ├─ tools\msi_import_test.py   # MSI decompile regression (14 assertions)
 ├─ tools\patch_module_test.py # two MSI versions → .msp regression
 ├─ tools\extract_test.py      # MSI extraction regression
+├─ tools\tables_test.py       # any-table read/write + .mst + patch sequence
+├─ tools\table_editor_test.py # table editor UI smoke test
 └─ CMakeLists.txt     # check / run / test / dist pseudo targets
 ```
 
@@ -203,6 +230,8 @@ python tools\roundtrip_test.py
 python tools\msi_import_test.py
 python tools\patch_module_test.py
 python tools\extract_test.py
+python tools\tables_test.py
+python tools\table_editor_test.py
 $env:QT_QPA_PLATFORM='offscreen'; python ui_selftest.py
 ```
 
