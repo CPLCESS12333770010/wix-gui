@@ -227,10 +227,16 @@ def main() -> int:
 
     # ---- 声明与许可 ----
     (app_dir / "THIRD-PARTY-NOTICES.txt").write_text(NOTICES, encoding="utf-8")
-    for name in ("AI-GENERATED.md", "README.md"):
+    for name in ("AI-GENERATED.md", "README.md", "README.en.md", "LICENSE"):
         src = ROOT / name
         if src.is_file():
             shutil.copy2(src, app_dir / name)
+
+    # README 里引用的截图，打包后要能打开
+    shot_dir = app_dir / "assets"
+    for shot in sorted((ROOT / "assets").glob("screenshot*.png")):
+        shot_dir.mkdir(exist_ok=True)
+        shutil.copy2(shot, shot_dir / shot.name)
 
     # 窗口图标：放在 exe 旁边，main.py 的 icon_path() 会找它
     if icon_file.is_file():
