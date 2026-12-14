@@ -1,10 +1,26 @@
-# WiX GUI — build MSI installers without writing a single line of XML
-
-A Qt 6 (PySide6) desktop front-end for [WiX Toolset](https://wixtoolset.org/): type a
-product name, add files, tick shortcuts, click once — you get a `.msi`.
-No `.wxs` syntax to memorise, no `candle` / `light` switches to remember.
+# wix-gui — free open-source MSI editor & WiX GUI: build, edit, unpack and patch installers
 
 [中文说明见 README.md](README.md)
+
+**A Windows installer tool that never asks you to write XML.** Type a product name, add files,
+tick shortcuts, click once — you get a `.msi`. It also goes the other way: open somebody else's
+`.msi`, edit its tables, extract it, or ship an incremental patch. A Qt 6 (PySide6) front-end for
+[WiX Toolset](https://wixtoolset.org/) — no `.wxs` syntax to memorise, no `candle` / `light`
+switches to remember.
+
+Four things it does:
+
+- **Build an installer** — files, shortcuts, registry, environment variables, file associations,
+  licence RTF and an optional install wizard, all from the UI.
+- **Edit an existing MSI** (the Orca job) — decompile it back into the form, double-click any
+  table cell, save to a copy. The original file is never modified.
+- **Unpack and patch** — `msiexec /a` extraction that keeps the folder layout; `.msp` incremental
+  patches and `.mst` transforms.
+- **Edit .wxs visually** — import existing WiX source, change it, regenerate.
+
+Search terms people actually use for this: MSI editor, MSI table editor, Orca alternative,
+unpack / extract MSI, repack MSI, MSI patch `.msp`, MSI transform `.mst`, WiX GUI, WiX installer
+builder, Windows Installer authoring on Windows.
 
 ![Screenshot](assets/screenshot.png)
 

@@ -1,9 +1,21 @@
-# WiX GUI —— 不写一行 XML，把文件打成 MSI 安装包
+# wix-gui —— 免费开源的 MSI 编辑器 / WiX 图形界面：做安装包、改现成 MSI、解包、出补丁
 
 [English](README.en.md)
 
-给 [WiX Toolset](https://wixtoolset.org/) 套一个图形界面：填产品名、拖文件、勾快捷方式，
-点一下就出 `.msi`。不用背 `.wxs` 语法，也不用记 `candle` / `light` 的参数。
+**一个不用写一行 XML 的 Windows 安装包工具。** 填产品名、拖文件、勾快捷方式，点一下就出 `.msi`；
+也能反过来把别人做好的 `.msi` 打开、改表、解包、出增量补丁。给 [WiX Toolset](https://wixtoolset.org/)
+套了图形界面，不用背 `.wxs` 语法，也不用记 `candle` / `light` 的参数。
+
+它能干的四件事：
+
+- **做安装包** —— 文件 / 快捷方式 / 注册表 / 环境变量 / 文件关联 / 许可协议 / 安装向导，全在界面上填。
+- **改现成 MSI**（Orca 那种）—— 反解回界面，任意表双击改单元格，另存副本，原文件不动。
+- **解包 + 打补丁** —— `msiexec /a` 保留目录层级地解出文件；生成 `.msp` 增量补丁和 `.mst` 变换。
+- **可视化编辑 .wxs** —— 已有 WiX 源码也能导入、改、再生成。
+
+同类关键词（中文/English，方便搜索）：MSI 编辑器、MSI 反编译/反解、解包 MSI、MSI 补丁 `.msp`、
+MSI 变换 `.mst`、repack MSI、unpack/extract MSI、WiX GUI、WiX installer builder、安装包制作工具、
+Windows Installer 表编辑（Orca 替代）。
 
 ![界面截图](assets/screenshot.png)
 
