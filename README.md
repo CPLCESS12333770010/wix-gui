@@ -157,6 +157,41 @@ wix-gui releases <wix-gui@users.noreply.github.com>
 | 引导安装包 | 勾上「同时产出 .exe」 | 用 Burn 把 msi 包成 `<名字>-setup.exe`，双击即装 |
 | 绿色版 | 点「导出绿色版 ZIP」 | 按安装目录结构打 zip，解压即用、不写注册表 |
 
+### 打开现成 MSI 反解回界面 / 打增量补丁
+
+「高级选项」页的 **已有安装包 / 升级补丁** 一块：
+
+| 按钮 | 作用 |
+| --- | --- |
+| **打开现成 .msi…** | 用 `msi.dll` 直接读 MSI 数据库（不需要 pywin32），把产品名、版本、UpgradeCode、ProductCode、安装范围、目录树与文件、快捷方式、注册表、环境变量、是否带向导，全部还原到界面 |
+| **匹配源文件夹…** | 反解出来的文件只有「安装到哪里」，没有「从哪来」；点它选一个文件夹，按「相对路径 → 文件名 → 递归找」三级顺序把源文件对回去 |
+| **生成增量补丁 .msp…** | 选上一个版本的 MSI 当基线，当前工程当新版本，产出 `.msp`；用户双击补丁即可原地升级，不必卸载重装，体积远小于完整包 |
+
+补丁的两个硬性前提，工具已经替你处理：
+
+1. **同一个 ProductCode**：会先从基线 MSI 读出 `ProductCode`，再套到新包上编译
+   （`Project.product_code`；留空则每次编译自动生成，做补丁时会自动填）。
+2. **WiX 打补丁要在临时目录反复建数据库**：本机踩到过系统 `%TEMP%` 不给写，
+   报 `WIX0223 / MSI 2203`；`patch.py` 会把 `TEMP/TMP` 指到工程 `output\_patchwork\temp`，
+   之后稳定通过。
+
+补丁的 `.wxs` 结构长这样（v4，内置 `Patch`，不需要额外扩展）：
+
+```xml
+<Patch Id="{...}" Classification="Update" Codepage="936" DisplayName="..." Description="...">
+  <Media Id="1" Cabinet="patch.cab" EmbedCab="yes">
+    <PatchBaseline Id="RTM" BaselineFile="旧版本.msi" UpdateFile="新版本.msi" />
+  </Media>
+  <PatchFamily Id="fam_XXXXXXXX" Version="1.2.0" />
+</Patch>
+```
+
+测试：`python tools\patch_module_test.py`（造两版 → 打补丁 → 校验字节数）、
+`python tools\msi_import_test.py`（反解 14 项断言）。
+
+> 版本升级行为另有下拉框「版本迁移」：阻止降级（默认）/ 允许同版本重装 / 允许降级覆盖，
+> 对应 `MajorUpgrade` 的 `AllowSameVersionUpgrades`、`AllowDowngrades`。
+
 ### 可视化编辑已有的 .wxs
 
 右上多了第三个页签 **XML 预览**，底部工具栏也有 **导入 .wxs…**：
@@ -203,12 +238,16 @@ WiX 7 用新命令 `wix build main.wxs -o out.msi`；如果换到只有 WiX v3 �
 wix-gui\
 ├─ main.py            # Qt6 窗口层：3 个面板 + 3 个页签 + 事件 + BuildWorker(QThread)
 ├─ generator.py       # 纯数据 → XML，无 Qt 依赖（Project/FileEntry → wxs，parse_wxs 反解）
+├─ msi_import.py      # 现成 MSI 反解：ctypes 直调 msi.dll，读 Property/Directory/File/… + 匹配源文件夹
+├─ patch.py           # .msp 增量补丁：读基线 ProductCode → 编新包 → PatchBaseline 差分
 ├─ builder.py         # 工具链探测 + 子进程编译，无 Qt 依赖
 ├─ selftest.py        # 命令行端到端：wxs → msi
 ├─ test_recursive.py  # 回归测试：多快捷方式 + 子目录，编完 msiexec /a 解包核对层级
 ├─ ui_selftest.py     # 离屏点按钮的 UI 功能测试
 ├─ tools\adv_selftest.py     # 向导 + 注册表 + 环境变量 + 关联 + 引导包
 ├─ tools\roundtrip_test.py   # wxs → 解析回 → 再编译（可视化编辑回归）
+├─ tools\msi_import_test.py  # 现成 MSI 反解回归（14 项断言）
+├─ tools\patch_module_test.py # 两版 MSI → .msp 补丁回归
 ├─ CMakeLists.txt     # check / run / test / dist 四个伪目标
 ├─ run.bat            # 双击启动
 ├─ tools\             # make_dist.py / make_src.py / sign_release.ps1 / gen_guid.pl
@@ -227,6 +266,8 @@ python selftest.py        # 命令行链路，产出 output\installer.msi
 python test_recursive.py  # 多快捷方式 + 子目录结构，编完 msiexec /a 解包核对
 python tools\adv_selftest.py     # 向导 + 注册表 + 环境变量 + 关联 + 引导包
 python tools\roundtrip_test.py   # wxs 反向解析后再编译
+python tools\msi_import_test.py  # 现成 MSI 反解（14 项断言）
+python tools\patch_module_test.py # 两版 MSI 打 .msp 增量补丁
 $env:QT_QPA_PLATFORM='offscreen'; python ui_selftest.py   # 界面按钮链路
 ```
 
@@ -294,7 +335,9 @@ powershell -ExecutionPolicy Bypass -File tools\sign_release.ps1
 - GUID 由 `uuid5(UpgradeCode, 序号)` 派生，同一个 UpgradeCode 下重编译不会漂移；
   换了 UpgradeCode 就等于换产品身份。
 - MSI 只打 x64；要 x86 得改 `builder.py` 里的 `-arch x64`。
-- 还没做：注册表项编辑、安装向导自定义页、Burn 引导包（bundle）、多语言界面。
+- 补丁只做 `.msp` 增量；还支持的：同 ProductCode 的小版本升级。不支持的：跨语言（不同 `Language` 码）
+  的包互相打补丁、把多个补丁排进一个事务（patch sequencing）。
+- 还没做：安装向导自定义页、多语言界面、`.mst` 变换文件编辑。
 - 工具链检测有缓存：如果界面开着的时候才装 WiX，点一次「构建」会重新检测（`detect(refresh=True)`），
   不用重启程序。
 

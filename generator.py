@@ -1,4 +1,4 @@
-# 本文件由 AI（豆包）根据本人需求生成，非本人独立编写。声明见 AI-GENERATED.md。
+﻿# 本文件由 AI（豆包）根据本人需求生成，非本人独立编写。声明见 AI-GENERATED.md。
 """WiX 源文件（.wxs）生成器。
 
 支持两种输出：WiX v3（2006/wi 命名空间，candle+light）与 WiX v4/v5
@@ -96,6 +96,7 @@ class Project:
     manufacturer: str = "MyCompany"
     version: str = "1.0.0"
     upgrade_code: str = ""          # 大写的 GUID
+    product_code: str = ""          # 留空=每次编译自动生成（做 .msp 补丁时要固定成同一个）
     install_dir_name: str = ""      # 默认与产品名同名
     scope: str = "perMachine"       # perMachine / perUser
     files: list[FileEntry] = field(default_factory=list)
@@ -107,6 +108,8 @@ class Project:
     envvars: list[EnvEntry] = field(default_factory=list)
     assocs: list[AssocEntry] = field(default_factory=list)
     bundle: bool = False            # 额外产出 .exe 引导安装包（Burn）
+    upgrade_policy: str = "block"   # block: 装低版本报错 / same: 允许同版本重装
+                                    # downgrade: 允许降级覆盖
 
     def __post_init__(self) -> None:
         if not self.install_dir_name:
@@ -130,6 +133,8 @@ class Project:
             errors.append("版本号必须是 1 到 4 段数字，例如 1.0.0 或 1.2.3.4。")
         if not _guid_ok(self.upgrade_code):
             errors.append("UpgradeCode 必须是 {8-4-4-4-12} 格式的 GUID。")
+        if self.product_code and not _guid_ok(self.product_code):
+            errors.append("ProductCode 必须是 {8-4-4-4-12} 格式的 GUID，或留空。")
         if not self.files:
             errors.append("至少要添加一个文件。")
         seen: dict[str, str] = {}
@@ -146,6 +151,8 @@ class Project:
                 seen[deployed] = f.source
         if self.ui_mode not in ("none", "install_dir"):
             errors.append(f"未知的安装界面类型：{self.ui_mode}")
+        if self.upgrade_policy not in ("block", "same", "downgrade"):
+            errors.append(f"未知的版本迁移策略：{self.upgrade_policy}")
         if self.license_rtf and not os.path.isfile(self.license_rtf):
             errors.append(f"许可协议 RTF 不存在：{self.license_rtf}")
         names = {e.relative.replace("\\", "/").strip("/") or e.name for e in self.files}
@@ -352,6 +359,16 @@ def _extra_component_groups(project: Project, comps) -> tuple[list[str], list[st
     return lines, refs
 
 
+def upgrade_line(project: Project) -> str:
+    """MajorUpgrade 元素，按版本迁移策略加属性。"""
+    parts = ['<MajorUpgrade DowngradeErrorMessage="已安装更新版本，请先卸载。"']
+    if project.upgrade_policy == "same":
+        parts.append('AllowSameVersionUpgrades="yes"')
+    elif project.upgrade_policy == "downgrade":
+        parts.append('AllowDowngrades="yes"')
+    return " ".join(parts) + " />"
+
+
 def build_wxs_v4(project: Project) -> str:
     comps = _components(project)
     ordered_dirs, dir_map = _dir_plan(project)
@@ -365,14 +382,16 @@ def build_wxs_v4(project: Project) -> str:
     if project.ui_mode != "none":
         ns += ' xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui"'
     add(f'<Wix {ns}>')
+    pc = f'ProductCode="{project.product_code}" ' if project.product_code else ""
     add(
         f'  <Package Name="{escape(project.product_name)}" '
         f'Manufacturer="{escape(project.manufacturer)}" '
         f'Version="{escape(project.version)}" '
         f'UpgradeCode="{project.upgrade_code}" '
+        f'{pc}'
         f'Language="2052" Codepage="936" Compressed="yes" Scope="{project.scope}">'
     )
-    add('    <MajorUpgrade DowngradeErrorMessage="已安装更新版本，请先卸载。" />')
+    add('    ' + upgrade_line(project))
     add('    <MediaTemplate EmbedCab="yes" />')
     if project.ui_mode != "none":
         if project.license_rtf:
@@ -472,14 +491,15 @@ def build_wxs_v3(project: Project) -> str:
     add('<?xml version="1.0" encoding="utf-8"?>')
     add('<!-- 由 WiX GUI 生成，WiX v3 语法（candle + light） -->')
     add('<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">')
+    pid = project.product_code or "*"
     add(
-        f'  <Product Id="*" Name="{escape(project.product_name)}" '
+        f'  <Product Id="{pid}" Name="{escape(project.product_name)}" '
         f'Language="2052" Codepage="936" Version="{escape(project.version)}" '
         f'Manufacturer="{escape(project.manufacturer)}" '
         f'UpgradeCode="{project.upgrade_code}">'
     )
     add(f'    <Package InstallerVersion="500" Compressed="yes" InstallScope="{project.scope}" />')
-    add('    <MajorUpgrade DowngradeErrorMessage="已安装更新版本，请先卸载。" />')
+    add('    ' + upgrade_line(project))
     add('    <MediaTemplate EmbedCab="yes" />')
     if project.ui_mode != "none":
         if project.license_rtf:
@@ -755,3 +775,4 @@ def _collect_registry(elem, ns: str, root_key: str, prefix: str,
                 kind=_KIND_BY_TYPE.get(child.get("Type", "string").lower(), "string")))
         elif tag == "RegistryKey":
             _collect_registry(child, ns, root_key, full, out)
+

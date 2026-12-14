@@ -113,6 +113,43 @@ Get-FileHash .\wix-gui-win64.zip -Algorithm SHA256
 
 ---
 
+### Open an existing MSI / ship an incremental patch
+
+Both live in the **Existing package / upgrade patch** box on the *Advanced* tab.
+
+| Button | What it does |
+| --- | --- |
+| **Open .msi…** | Reads the MSI database through `msi.dll` via `ctypes` (no pywin32): product name, version, UpgradeCode, ProductCode, install scope, directory tree + files, shortcuts, registry, environment variables and whether a wizard is used are all restored into the UI |
+| **Match sources…** | A decompiled MSI knows *where* files install but not *where they came from*. Pick a folder and the tool resolves each entry by relative path → file name → recursive search |
+| **Create .msp patch…** | Pick the previously shipped MSI as the baseline; the current project becomes the new version and a `.msp` is produced. Users double-click the patch to update in place — no uninstall, no full reinstall, a fraction of the size |
+
+Two hard requirements are handled for you:
+
+1. **Same ProductCode.** The baseline's `ProductCode` is read and reused for the new build
+   (`Project.product_code`; leave it empty for normal builds and it is auto-generated).
+2. **WiX needs a writable TEMP to diff packages.** On this machine the system `%TEMP%`
+   produced `WIX0223 / MSI 2203`; `patch.py` points `TEMP`/`TMP` at
+   `output\_patchwork\temp`, after which patch creation is reliable.
+
+Patch source (WiX v4, built in, no extra extension):
+
+```xml
+<Patch Id="{...}" Classification="Update" Codepage="936" DisplayName="..." Description="...">
+  <Media Id="1" Cabinet="patch.cab" EmbedCab="yes">
+    <PatchBaseline Id="RTM" BaselineFile="old.msi" UpdateFile="new.msi" />
+  </Media>
+  <PatchFamily Id="fam_XXXXXXXX" Version="1.2.0" />
+</Patch>
+```
+
+Upgrade behaviour also has a dropdown: block downgrades (default) / allow same-version
+reinstall / allow downgrades, i.e. `MajorUpgrade`'s `AllowSameVersionUpgrades` and
+`AllowDowngrades`.
+
+Tests: `python tools\patch_module_test.py`, `python tools\msi_import_test.py`.
+
+---
+
 ## 5. Run from source (developers)
 
 ```powershell
@@ -141,12 +178,16 @@ instead (see `builder.py`).
 wix-gui\
 ├─ main.py            # Qt window layer: panels, events, BuildWorker (QThread)
 ├─ generator.py       # pure data → XML, no Qt (Project/FileEntry → wxs, and parse_wxs)
+├─ msi_import.py      # decompile an existing MSI via ctypes + msi.dll, plus source matching
+├─ patch.py           # .msp patches: reuse baseline ProductCode, diff two packages
 ├─ builder.py         # toolchain detection + subprocess builds, no Qt
 ├─ selftest.py        # command line end-to-end: wxs → msi
 ├─ test_recursive.py  # regression: many shortcuts + sub-directories, verified via msiexec /a
 ├─ ui_selftest.py     # offscreen UI test that clicks the buttons
-├─ tools\adv_selftest.py     # wizard + registry + env + association + bootstrapper
-├─ tools\roundtrip_test.py   # wxs → parse back → rebuild (visual editing regression)
+├─ tools\adv_selftest.py      # wizard + registry + env + association + bootstrapper
+├─ tools\roundtrip_test.py    # wxs → parse back → rebuild (visual editing regression)
+├─ tools\msi_import_test.py   # MSI decompile regression (14 assertions)
+├─ tools\patch_module_test.py # two MSI versions → .msp regression
 └─ CMakeLists.txt     # check / run / test / dist pseudo targets
 ```
 
@@ -157,6 +198,8 @@ python selftest.py
 python test_recursive.py
 python tools\adv_selftest.py
 python tools\roundtrip_test.py
+python tools\msi_import_test.py
+python tools\patch_module_test.py
 $env:QT_QPA_PLATFORM='offscreen'; python ui_selftest.py
 ```
 
@@ -186,7 +229,8 @@ Public key: [`assets/wix-gui-pubkey.asc`](assets/wix-gui-pubkey.asc).
   and other hand-written WiX constructs are preserved in the XML preview but are not
   edited in the form.
 - WiX v3 mode has no install wizard page for licence RTF, and no Burn bootstrapper.
-- No incremental upgrade packages (`.msp`) yet.
+- Patches are incremental `.msp` only, and require the same ProductCode; no patch
+  sequencing across several patches, no `.mst` transform editing, no cross-language patches.
 - UI is Chinese; this English README covers usage, the interface itself is not localised.
 
 ## 9. License

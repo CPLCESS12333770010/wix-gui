@@ -26,6 +26,8 @@ from PySide6.QtWidgets import (
 
 import builder
 import generator
+import msi_import
+import patch
 from generator import FileEntry, Project
 
 APP_TITLE = "WiX GUI —— Qt6 安装包工装"
@@ -176,12 +178,18 @@ class MainWindow(QMainWindow):
         self.cmb_scope.addItem("perUser（装到用户目录，免管理员）", "perUser")
         self.edt_msiname = QLineEdit("installer")
 
+        self.cmb_upgrade = QComboBox()
+        self.cmb_upgrade.addItem("阻止降级（默认，装旧版本会报错）", "block")
+        self.cmb_upgrade.addItem("允许同版本重装（修好安装用）", "same")
+        self.cmb_upgrade.addItem("允许降级覆盖（测试阶段方便）", "downgrade")
+
         form.addRow("产品名称", self.edt_name)
         form.addRow("厂商 / 作者", self.edt_vendor)
         form.addRow("版本号", self.edt_version)
         form.addRow("UpgradeCode", guid_row)
         form.addRow("安装目录名", self.edt_dirname)
         form.addRow("安装范围", self.cmb_scope)
+        form.addRow("版本迁移", self.cmb_upgrade)
         form.addRow("输出 MSI 名", self.edt_msiname)
 
         hint = QLabel("UpgradeCode 是升级识别码，发布后要一直保持不变；\n"
@@ -275,6 +283,9 @@ class MainWindow(QMainWindow):
         index = self.cmb_scope.findData(project.scope)
         if index >= 0:
             self.cmb_scope.setCurrentIndex(index)
+        index = self.cmb_upgrade.findData(project.upgrade_policy)
+        if index >= 0:
+            self.cmb_upgrade.setCurrentIndex(index)
         self.chk_ui.setChecked(project.ui_mode != "none")
         self.chk_bundle.setChecked(project.bundle)
         self._license_rtf = project.license_rtf
@@ -362,6 +373,32 @@ class MainWindow(QMainWindow):
         self.chk_bundle = QCheckBox("同时产出 .exe 引导安装包（Burn，需 WiX v4+）")
         lay.addWidget(self.chk_bundle)
 
+        # ---- 现成安装包 & 增量补丁 ----
+        grp_msi = QGroupBox("已有安装包 / 升级补丁")
+        gl = QVBoxLayout(grp_msi)
+        gl.setContentsMargins(6, 6, 6, 6)
+        row1 = QHBoxLayout()
+        self.btn_open_msi = QPushButton("打开现成 .msi…")
+        self.btn_open_msi.clicked.connect(self.on_import_msi)
+        self.btn_match_src = QPushButton("匹配源文件夹…")
+        self.btn_match_src.setEnabled(False)
+        self.btn_match_src.clicked.connect(self.on_match_sources)
+        row1.addWidget(self.btn_open_msi)
+        row1.addWidget(self.btn_match_src)
+        row1.addStretch(1)
+        gl.addLayout(row1)
+        row2 = QHBoxLayout()
+        self.btn_patch = QPushButton("生成增量补丁 .msp…（拿上次的 MSI 做基线）")
+        self.btn_patch.clicked.connect(self.on_make_patch)
+        row2.addWidget(self.btn_patch)
+        row2.addStretch(1)
+        gl.addLayout(row2)
+        hint = QLabel("反解回来的文件只有路径没有源文件，点「匹配源文件夹」指向程序目录即可。")
+        hint.setStyleSheet("color:#666; font-size:11px;")
+        hint.setWordWrap(True)
+        gl.addWidget(hint)
+        lay.addWidget(grp_msi)
+
         lay.addWidget(QLabel("注册表写入"))
         self.tbl_reg = self._mini_table(["根键", "键路径", "值名", "值", "类型"])
         lay.addWidget(self.tbl_reg)
@@ -381,6 +418,66 @@ class MainWindow(QMainWindow):
             self.tbl_assoc, [".myext", "MyApp.exe", "MyApp 文档"]))
         lay.addStretch(1)
         return box
+
+    def on_import_msi(self) -> None:
+        """打开现成 MSI，反解回界面（文件源路径需要再匹配）。"""
+        path, _ = QFileDialog.getOpenFileName(self, "打开现成安装包", str(HERE),
+                                              "Windows 安装包 (*.msi)")
+        if not path:
+            return
+        try:
+            project = msi_import.read_msi(path)
+        except Exception as exc:                      # noqa: BLE001
+            QMessageBox.critical(self, "读取失败", str(exc))
+            return
+        self.apply_project(project)
+        self.btn_match_src.setEnabled(True)
+        self.tabs.setCurrentIndex(0)
+        self.write(f"[OK] 已反解 {Path(path).name}：{project.product_name} "
+                   f"{project.version}，{len(project.files)} 个文件、"
+                   f"{len(project.registry)} 条注册表")
+        self.write("[提示] 源文件还没对上，点「匹配源文件夹…」选程序目录。")
+
+    def on_match_sources(self) -> None:
+        """把反解出来的文件名在指定文件夹里找回来。"""
+        folder = QFileDialog.getExistingDirectory(self, "选择装有这些文件的文件夹", str(HERE))
+        if not folder:
+            return
+        self.read_shortcut_flags()
+        project = self.collect_project()
+        if project is None:
+            return
+        hit, miss = msi_import.fill_sources(project, folder)
+        self.apply_project(project)
+        self.write(f"[OK] 源文件匹配：命中 {hit}，缺 {miss}")
+        if miss:
+            self.write("[警告] 还有文件没找到，编译前要手工指定或补上文件。")
+
+    def on_make_patch(self) -> None:
+        """拿旧 MSI 当基线，把当前工程当新版本，打一个 .msp 增量补丁。"""
+        self.read_shortcut_flags()
+        project = self.collect_project()
+        if project is None:
+            return
+        baseline, _ = QFileDialog.getOpenFileName(
+            self, "选择上一个版本的 MSI（补丁基线）", str(HERE), "Windows 安装包 (*.msi)")
+        if not baseline:
+            return
+        default = HERE / f"{project.product_name or 'patch'}-{project.version}.msp"
+        out, _ = QFileDialog.getSaveFileName(self, "补丁保存到", str(default),
+                                             "增量补丁 (*.msp)")
+        if not out:
+            return
+        self.write(f"[信息] 基线 {baseline}")
+        try:
+            msp = patch.build_patch_for_project(
+                project, baseline, out, out_dir=DEFAULT_OUT / "patch", log=self.write)
+        except Exception as exc:                      # noqa: BLE001
+            self.write(f"[错误] {exc}")
+            QMessageBox.critical(self, "补丁生成失败", str(exc))
+            return
+        self.write(f"[OK] 增量补丁：{msp}")
+        QMessageBox.information(self, "完成", f"已生成增量补丁：\n{msp}")
 
     def on_pick_rtf(self) -> None:
         path, _ = QFileDialog.getOpenFileName(self, "选择许可协议文件", str(HERE),
@@ -537,6 +634,7 @@ class MainWindow(QMainWindow):
             envvars=self.read_envvars(),
             assocs=self.read_assocs(),
             bundle=self.chk_bundle.isChecked(),
+            upgrade_policy=self.cmb_upgrade.currentData(),
         )
         errors = project.validate()
         if errors:
@@ -742,6 +840,7 @@ class MainWindow(QMainWindow):
             "ui_mode": "install_dir" if self.chk_ui.isChecked() else "none",
             "license_rtf": self._license_rtf,
             "bundle": self.chk_bundle.isChecked(),
+            "upgrade_policy": self.cmb_upgrade.currentData(),
             "registry": [vars(r) for r in self.read_registry()],
             "envvars": [vars(v) for v in self.read_envvars()],
             "assocs": [vars(a) for a in self.read_assocs()],
@@ -790,6 +889,7 @@ class MainWindow(QMainWindow):
             ui_mode=str(data.get("ui_mode", "install_dir")),
             license_rtf=str(data.get("license_rtf") or ""),
             bundle=bool(data.get("bundle", False)),
+            upgrade_policy=str(data.get("upgrade_policy", "block")),
         )
         for item in data.get("registry") or []:
             if isinstance(item, dict):
