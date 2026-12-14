@@ -1,4 +1,4 @@
-# 本文件由 AI（豆包）根据本人需求生成，非本人独立编写。
+﻿# 本文件由 AI（豆包）根据本人需求生成，非本人独立编写。
 # 声明见项目根目录 AI-GENERATED.md。
 """WiX GUI —— 用 Qt6(PySide6) 给 WiX Toolset 包一层可视化工装。
 
@@ -12,14 +12,16 @@ import json
 import os
 import subprocess
 import sys
+import zipfile
 from pathlib import Path
 
 from PySide6.QtCore import QThread, QTimer, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QIcon, QTextCharFormat, QTextCursor
 from PySide6.QtWidgets import (
-    QAbstractItemView, QApplication, QComboBox, QFileDialog, QFormLayout, QGroupBox,
-    QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMainWindow, QMessageBox, QPushButton,
-    QPlainTextEdit, QSplitter, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
+    QAbstractItemView, QApplication, QCheckBox, QComboBox, QFileDialog, QFormLayout,
+    QGroupBox, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMainWindow, QMessageBox,
+    QPushButton, QPlainTextEdit, QSplitter, QTabWidget, QTableWidget, QTableWidgetItem,
+    QVBoxLayout, QWidget,
 )
 
 import builder
@@ -53,15 +55,40 @@ class BuildWorker(QThread):
     log_line = Signal(str)
     done = Signal(bool, str)
 
-    def __init__(self, wxs: Path, msi: Path) -> None:
+    def __init__(self, project: Project, out_dir: Path, msi_stem: str) -> None:
         super().__init__()
-        self.wxs = wxs
-        self.msi = msi
+        self.project = project
+        self.out_dir = out_dir
+        self.msi_stem = msi_stem
 
     def run(self) -> None:  # noqa: D102
         try:
-            out = builder.build_msi(self.wxs, self.msi, log=self.log_line.emit)
-            self.done.emit(True, str(out))
+            project = self.project
+            syntax = builder.wxs_syntax(refresh=True)
+            text = (generator.build_wxs_v3(project) if syntax == "v3"
+                    else generator.build_wxs_v4(project))
+            wxs = self.out_dir / "main.wxs"
+            wxs.write_text(text, encoding="utf-8")
+            self.log_line.emit(f"[OK] 已生成 {wxs}（{syntax} 语法）")
+
+            extensions: tuple[str, ...] = ()
+            if project.ui_mode != "none" and syntax != "v3":
+                extensions = (builder.UI_EXT,)
+            msi = self.out_dir / f"{self.msi_stem}.msi"
+            builder.build_msi(wxs, msi, log=self.log_line.emit, extensions=extensions)
+            self.log_line.emit(f"[OK] MSI：{msi}")
+
+            if project.bundle:
+                if syntax == "v3":
+                    self.log_line.emit("[警告] WiX v3 不支持引导包，已跳过 .exe。")
+                else:
+                    bwxs = self.out_dir / "bundle.wxs"
+                    bwxs.write_text(generator.build_bundle_wxs(project, msi.name),
+                                    encoding="utf-8")
+                    exe = self.out_dir / f"{self.msi_stem}-setup.exe"
+                    builder.build_bundle(bwxs, exe, log=self.log_line.emit)
+                    self.log_line.emit(f"[OK] 引导安装包：{exe}")
+            self.done.emit(True, str(msi))
         except Exception as exc:                      # noqa: BLE001
             self.log_line.emit(f"[错误] {exc}")
             self.done.emit(False, str(exc))
@@ -75,6 +102,7 @@ class MainWindow(QMainWindow):
         self.resize(1080, 760)
         self.entries: list[FileEntry] = []
         self.worker: BuildWorker | None = None
+        self._license_rtf = ""
 
         central = QWidget()
         self.setCentralWidget(central)
@@ -83,8 +111,17 @@ class MainWindow(QMainWindow):
         root.setSpacing(8)
 
         splitter = QSplitter(Qt.Horizontal)
-        splitter.addWidget(self._build_product_panel())
-        splitter.addWidget(self._build_files_panel())
+        left = QWidget()
+        left_lay = QVBoxLayout(left)
+        left_lay.setContentsMargins(0, 0, 0, 0)
+        left_lay.setSpacing(0)
+        left_lay.addWidget(self._build_product_panel(), 0)
+        left_lay.addStretch(1)
+        splitter.addWidget(left)
+        self.tabs = QTabWidget()
+        self.tabs.addTab(self._build_files_panel(), "安装文件")
+        self.tabs.addTab(self._build_advanced_panel(), "高级选项")
+        splitter.addWidget(self.tabs)
         splitter.setStretchFactor(0, 0)
         splitter.setStretchFactor(1, 1)
         splitter.setSizes([420, 640])
@@ -153,6 +190,138 @@ class MainWindow(QMainWindow):
         form.addRow("", hint)
         return box
 
+    # ---------- 高级选项 ----------
+    @staticmethod
+    def _mini_table(headers: list[str]) -> QTableWidget:
+        table = QTableWidget(0, len(headers))
+        table.setHorizontalHeaderLabels(headers)
+        table.verticalHeader().setVisible(False)
+        table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        header = table.horizontalHeader()
+        header.setSectionResizeMode(QHeaderView.Stretch)
+        header.setMinimumSectionSize(90)
+        table.setMinimumHeight(96)
+        return table
+
+    def _table_buttons(self, table: QTableWidget, sample: list[str]) -> QWidget:
+        row = QWidget()
+        lay = QHBoxLayout(row)
+        lay.setContentsMargins(0, 0, 0, 0)
+
+        def add_row() -> None:
+            index = table.rowCount()
+            table.insertRow(index)
+            for col, text in enumerate(sample):
+                table.setItem(index, col, QTableWidgetItem(text))
+
+        def del_row() -> None:
+            rows = sorted({i.row() for i in table.selectedIndexes()}, reverse=True)
+            for r in rows:
+                table.removeRow(r)
+
+        btn_add = QPushButton("添加行")
+        btn_add.clicked.connect(add_row)
+        btn_del = QPushButton("删除选中")
+        btn_del.clicked.connect(del_row)
+        lay.addWidget(btn_add)
+        lay.addWidget(btn_del)
+        lay.addStretch(1)
+        return row
+
+    def _build_advanced_panel(self) -> QWidget:
+        box = QWidget()
+        lay = QVBoxLayout(box)
+        lay.setContentsMargins(8, 8, 8, 8)
+        lay.setSpacing(6)
+
+        self.chk_ui = QCheckBox("安装向导（WixUI：选目录 + 许可协议页）")
+        self.chk_ui.setChecked(True)
+        lay.addWidget(self.chk_ui)
+
+        rtf_row = QHBoxLayout()
+        self.lbl_rtf = QLabel("许可协议 RTF：未选择（用默认占位文本）")
+        self.lbl_rtf.setWordWrap(True)
+        btn_rtf = QPushButton("选择 RTF…")
+        btn_rtf.clicked.connect(self.on_pick_rtf)
+        rtf_row.addWidget(self.lbl_rtf, 1)
+        rtf_row.addWidget(btn_rtf)
+        lay.addLayout(rtf_row)
+
+        self.chk_bundle = QCheckBox("同时产出 .exe 引导安装包（Burn，需 WiX v4+）")
+        lay.addWidget(self.chk_bundle)
+
+        lay.addWidget(QLabel("注册表写入"))
+        self.tbl_reg = self._mini_table(["根键", "键路径", "值名", "值", "类型"])
+        lay.addWidget(self.tbl_reg)
+        lay.addWidget(self._table_buttons(
+            self.tbl_reg, ["HKLM", "Software\\MyCompany\\MyApp", "Version", "1.0.0", "string"]))
+
+        lay.addWidget(QLabel("环境变量"))
+        self.tbl_env = self._mini_table(["名称", "值", "级别（用户/系统）", "追加到 PATH"])
+        lay.addWidget(self.tbl_env)
+        lay.addWidget(self._table_buttons(
+            self.tbl_env, ["MYAPP_HOME", "[INSTALLFOLDER]", "用户", "否"]))
+
+        lay.addWidget(QLabel("文件关联（扩展名 → 程序）"))
+        self.tbl_assoc = self._mini_table(["扩展名", "目标 exe（安装相对路径）", "描述"])
+        lay.addWidget(self.tbl_assoc)
+        lay.addWidget(self._table_buttons(
+            self.tbl_assoc, [".myext", "MyApp.exe", "MyApp 文档"]))
+        lay.addStretch(1)
+        return box
+
+    def on_pick_rtf(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(self, "选择许可协议文件", str(HERE),
+                                              "RTF 文档 (*.rtf)")
+        if not path:
+            return
+        self._license_rtf = path
+        self.lbl_rtf.setText(f"许可协议 RTF：{path}")
+
+    @staticmethod
+    def _cell(table: QTableWidget, row: int, col: int) -> str:
+        item = table.item(row, col)
+        return item.text().strip() if item is not None else ""
+
+    def read_registry(self) -> list[generator.RegEntry]:
+        items = []
+        for row in range(self.tbl_reg.rowCount()):
+            key = self._cell(self.tbl_reg, row, 1)
+            if not key:
+                continue
+            root = (self._cell(self.tbl_reg, row, 0) or "HKLM").upper()
+            kind = (self._cell(self.tbl_reg, row, 4) or "string").lower()
+            items.append(generator.RegEntry(root=root, key=key,
+                                            name=self._cell(self.tbl_reg, row, 2),
+                                            value=self._cell(self.tbl_reg, row, 3),
+                                            kind=kind))
+        return items
+
+    def read_envvars(self) -> list[generator.EnvEntry]:
+        items = []
+        for row in range(self.tbl_env.rowCount()):
+            name = self._cell(self.tbl_env, row, 0)
+            if not name:
+                continue
+            level = self._cell(self.tbl_env, row, 2)
+            append = self._cell(self.tbl_env, row, 3)
+            items.append(generator.EnvEntry(
+                name=name, value=self._cell(self.tbl_env, row, 1),
+                system=("用户" not in level),
+                append=append in ("是", "yes", "true", "1", "Y", "y")))
+        return items
+
+    def read_assocs(self) -> list[generator.AssocEntry]:
+        items = []
+        for row in range(self.tbl_assoc.rowCount()):
+            ext = self._cell(self.tbl_assoc, row, 0).lstrip(".")
+            if not ext:
+                continue
+            items.append(generator.AssocEntry(ext=ext,
+                                              exe=self._cell(self.tbl_assoc, row, 1),
+                                              description=self._cell(self.tbl_assoc, row, 2)))
+        return items
+
     def _build_files_panel(self) -> QWidget:
         box = QGroupBox("安装文件")
         lay = QVBoxLayout(box)
@@ -202,6 +371,8 @@ class MainWindow(QMainWindow):
         self.btn_msi.clicked.connect(self.on_build)
         btn_open = QPushButton("打开输出目录")
         btn_open.clicked.connect(self.on_open_output)
+        btn_zip = QPushButton("导出绿色版 ZIP")
+        btn_zip.clicked.connect(self.on_export_zip)
         btn_save = QPushButton("保存工程…")
         btn_save.clicked.connect(self.on_save_project)
         btn_load = QPushButton("载入工程…")
@@ -209,7 +380,7 @@ class MainWindow(QMainWindow):
         btn_clear = QPushButton("清空日志")
         btn_clear.clicked.connect(lambda: self.log.clear())
 
-        for btn in (self.btn_wxs, self.btn_msi, btn_open, btn_save, btn_load):
+        for btn in (self.btn_wxs, self.btn_msi, btn_open, btn_zip, btn_save, btn_load):
             btn.setMinimumHeight(34)
             lay.addWidget(btn)
         lay.addStretch(1)
@@ -245,6 +416,12 @@ class MainWindow(QMainWindow):
             install_dir_name=self.edt_dirname.text().strip(),
             scope=self.cmb_scope.currentData(),
             files=list(self.entries),
+            ui_mode="install_dir" if self.chk_ui.isChecked() else "none",
+            license_rtf=self._license_rtf,
+            registry=self.read_registry(),
+            envvars=self.read_envvars(),
+            assocs=self.read_assocs(),
+            bundle=self.chk_bundle.isChecked(),
         )
         errors = project.validate()
         if errors:
@@ -360,17 +537,11 @@ class MainWindow(QMainWindow):
 
         out_dir = DEFAULT_OUT
         out_dir.mkdir(parents=True, exist_ok=True)
-        wxs_path = out_dir / "main.wxs"
-        syntax = builder.wxs_syntax(refresh=True)
-        text = generator.build_wxs_v3(project) if syntax == "v3" else generator.build_wxs_v4(project)
-        wxs_path.write_text(text, encoding="utf-8")
-        self.write(f"[OK] 已生成 {wxs_path}（{syntax} 语法）")
-
-        msi_name = (self.edt_msiname.text().strip() or "installer") + ".msi"
-        msi_path = out_dir / msi_name
+        msi_stem = self.edt_msiname.text().strip() or "installer"
+        msi_path = out_dir / f"{msi_stem}.msi"
 
         self.write("=" * 60)
-        self.worker = BuildWorker(wxs_path, msi_path)
+        self.worker = BuildWorker(project, out_dir, msi_stem)
         self.worker.log_line.connect(self.write)
         self.worker.done.connect(self.on_build_done)
         self.btn_msi.setEnabled(False)
@@ -400,6 +571,42 @@ class MainWindow(QMainWindow):
         DEFAULT_OUT.mkdir(parents=True, exist_ok=True)
         subprocess.Popen(["explorer", str(DEFAULT_OUT)])
 
+    def on_export_zip(self) -> None:
+        """把当前文件表按安装目录结构打成 zip —— 解压即用的绿色版。"""
+        self.read_shortcut_flags()
+        if not self.entries:
+            QMessageBox.warning(self, "没有文件", "请先添加要打包的文件。")
+            return
+        missing = [e.source for e in self.entries if not os.path.isfile(e.source)]
+        if missing:
+            QMessageBox.warning(self, "源文件缺失",
+                                "这些文件已不存在：\n" + "\n".join(missing[:8]))
+            return
+        default_name = f"{self.edt_name.text().strip() or 'app'}-"
+        default_name += f"{self.edt_version.text().strip() or '1.0.0'}-portable.zip"
+        path, _ = QFileDialog.getSaveFileName(self, "导出绿色版", str(HERE / default_name),
+                                              "ZIP 压缩包 (*.zip)")
+        if not path:
+            return
+        try:
+            with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as zf:
+                used: set[str] = set()
+                for entry in self.entries:
+                    name = (entry.relative or entry.name).replace("\\", "/").lstrip("/")
+                    if name in used:
+                        continue
+                    used.add(name)
+                    zf.write(entry.source, name)
+                zf.writestr("说明.txt",
+                            f"{self.edt_name.text()} {self.edt_version.text()}\r\n"
+                            "绿色版：解压后直接运行目录里的程序，无需安装。\r\n")
+        except Exception as exc:                      # noqa: BLE001
+            QMessageBox.critical(self, "导出失败", str(exc))
+            return
+        size = os.path.getsize(path) / 1024 / 1024
+        self.write(f"[OK] 已导出绿色版：{path}（{size:,.1f} MB，{len(self.entries)} 个文件）")
+        self.statusBar().showMessage(f"已导出绿色版：{path}")
+
     def on_save_project(self) -> None:
         self.read_shortcut_flags()
         path, _ = QFileDialog.getSaveFileName(
@@ -416,6 +623,12 @@ class MainWindow(QMainWindow):
             "msi_name": self.edt_msiname.text(),
             "files": [{"source": e.source, "shortcut": e.shortcut,
                        "relative": e.relative} for e in self.entries],
+            "ui_mode": "install_dir" if self.chk_ui.isChecked() else "none",
+            "license_rtf": self._license_rtf,
+            "bundle": self.chk_bundle.isChecked(),
+            "registry": [vars(r) for r in self.read_registry()],
+            "envvars": [vars(v) for v in self.read_envvars()],
+            "assocs": [vars(a) for a in self.read_assocs()],
         }
         Path(path).write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
         self.write(f"[OK] 工程已保存：{path}")
@@ -459,6 +672,35 @@ class MainWindow(QMainWindow):
         self.edt_msiname.setText(str(data.get("msi_name", "installer")))
         self.entries = entries
         self.sync_table()
+
+        # 高级选项回填
+        self.chk_ui.setChecked(data.get("ui_mode", "install_dir") != "none")
+        self.chk_bundle.setChecked(bool(data.get("bundle", False)))
+        rtf = str(data.get("license_rtf") or "")
+        self._license_rtf = rtf
+        self.lbl_rtf.setText(f"许可协议 RTF：{rtf}" if rtf
+                             else "许可协议 RTF：未选择（用默认占位文本）")
+
+        def fill(table: QTableWidget, rows, to_cells) -> None:
+            table.setRowCount(0)
+            for item in rows if isinstance(rows, list) else []:
+                if not isinstance(item, dict):
+                    continue
+                index = table.rowCount()
+                table.insertRow(index)
+                for col, text in enumerate(to_cells(item)):
+                    table.setItem(index, col, QTableWidgetItem(str(text)))
+
+        fill(self.tbl_reg, data.get("registry"),
+             lambda d: [d.get("root", "HKLM"), d.get("key", ""), d.get("name", ""),
+                        d.get("value", ""), d.get("kind", "string")])
+        fill(self.tbl_env, data.get("envvars"),
+             lambda d: [d.get("name", ""), d.get("value", ""),
+                        "系统" if d.get("system", True) else "用户",
+                        "是" if d.get("append", False) else "否"])
+        fill(self.tbl_assoc, data.get("assocs"),
+             lambda d: [d.get("ext", ""), d.get("exe", ""), d.get("description", "")])
+
         self.write(f"[OK] 已载入工程：{path}（{len(self.entries)} 个文件）")
 
 

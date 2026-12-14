@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 CREATE_NO_WINDOW = 0x08000000 if sys.platform == "win32" else 0
+UI_EXT = "WixToolset.UI.wixext"
 
 
 @dataclass
@@ -136,8 +137,12 @@ def accept_eula(wix: str) -> None:
             continue
 
 
-def build_msi(wxs_path: str | Path, msi_path: str | Path, log=print) -> Path:
-    """编译 wxs → msi，返回产物路径。log 是接收每一行日志的回调。"""
+def build_msi(wxs_path: str | Path, msi_path: str | Path, log=print,
+              extensions: tuple[str, ...] = ()) -> Path:
+    """编译 wxs → msi，返回产物路径。log 是接收每一行日志的回调。
+
+    extensions 只在 WiX v4+ 下以 `-ext 名字` 传入（V3 用 WixUIExtension 老名字，已内置）。
+    """
     wxs = Path(wxs_path).resolve()
     msi = Path(msi_path).resolve()
     if not wxs.is_file():
@@ -154,6 +159,8 @@ def build_msi(wxs_path: str | Path, msi_path: str | Path, log=print) -> Path:
         wix = find_bundled_wix() or shutil.which("wix") or "wix"
         accept_eula(wix)
         args = [wix, "build", str(wxs), "-o", str(msi), "-arch", "x64"]
+        for ext in extensions:
+            args += ["-ext", ext]
         if run_step(args, work, log) != 0 or not msi.is_file():
             raise BuildError("wix build 失败，请查看上面的日志。")
         return msi
@@ -169,3 +176,22 @@ def build_msi(wxs_path: str | Path, msi_path: str | Path, log=print) -> Path:
     if not msi.is_file():
         raise BuildError("light 没有生成 msi。")
     return msi
+
+
+BA_EXT = "WixToolset.BootstrapperApplications.wixext"
+
+
+def build_bundle(bundle_wxs: str | Path, exe_path: str | Path, log=print) -> Path:
+    """用 Burn 把 msi 包成单个 .exe 引导安装程序。仅 WiX v4+。"""
+    wxs = Path(bundle_wxs).resolve()
+    exe = Path(exe_path).resolve()
+    tool = detect(refresh=True)
+    if tool.kind != "v4":
+        raise BuildError("引导安装包（.exe）需要 WiX v4 及以上。")
+    wix = find_bundled_wix() or shutil.which("wix") or "wix"
+    accept_eula(wix)
+    exe.parent.mkdir(parents=True, exist_ok=True)
+    args = [wix, "build", str(wxs), "-o", str(exe), "-arch", "x64", "-ext", BA_EXT]
+    if run_step(args, exe.parent, log) != 0 or not exe.is_file():
+        raise BuildError("wix build（引导包）失败，请查看上面的日志。")
+    return exe

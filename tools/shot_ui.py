@@ -32,3 +32,25 @@ pix = win.grab()
 out = os.path.join(ROOT, "assets", "screenshot.png")
 ok = pix.save(out, "PNG")
 print("saved", ok, out, pix.width(), pix.height(), os.path.getsize(out) if ok else 0)
+
+# 第二张：切到"高级选项"页，展示向导 / 注册表 / 环境变量 / 文件关联
+win.tabs.setCurrentIndex(1)
+reg = [("HKLM", "Software\\MyCompany\\MyApp", "Version", "1.0.0", "string"),
+       ("HKCU", "Software\\MyCompany\\MyApp", "Installed", "1", "integer")]
+env = [("MYAPP_HOME", "[INSTALLFOLDER]", "系统", "否"),
+       ("PATH", "[INSTALLFOLDER]bin", "用户", "是")]
+assoc = [(".myapp", "MyApp.exe", "MyApp 工程文件")]
+for table, rows in ((win.tbl_reg, reg), (win.tbl_env, env), (win.tbl_assoc, assoc)):
+    table.setRowCount(0)
+    for row in rows:
+        index = table.rowCount()
+        table.insertRow(index)
+        for col, text in enumerate(row):
+            from PySide6.QtWidgets import QTableWidgetItem
+            table.setItem(index, col, QTableWidgetItem(text))
+app.processEvents()
+pix2 = win.grab()
+out2 = os.path.join(ROOT, "assets", "screenshot-advanced.png")
+ok2 = pix2.save(out2, "PNG")
+print("saved", ok2, out2, pix2.width(), pix2.height(),
+      os.path.getsize(out2) if ok2 else 0)

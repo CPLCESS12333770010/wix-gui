@@ -41,6 +41,48 @@ class FileEntry:
 
 
 @dataclass
+class RegEntry:
+    """一条注册表键值。"""
+
+    root: str = "HKLM"          # HKLM / HKCU / HKCR
+    key: str = ""               # 例如 Software\\MyCompany\\MyApp
+    name: str = ""              # 值名，空表示默认值
+    value: str = ""
+    kind: str = "string"        # string / integer / expandable
+
+    def describe(self) -> str:
+        return f"{self.root}\\{self.key}\\{self.name or '(默认)'} = {self.value}"
+
+
+@dataclass
+class EnvEntry:
+    """一条环境变量。"""
+
+    name: str = ""
+    value: str = ""
+    system: bool = True         # True=系统变量, False=当前用户变量
+    append: bool = False        # True=追加到末尾（Part=last），常用于 PATH
+
+    def describe(self) -> str:
+        scope = "系统" if self.system else "用户"
+        act = "追加" if self.append else "设置"
+        return f"[{scope}]{act} {self.name} = {self.value}"
+
+
+@dataclass
+class AssocEntry:
+    """文件关联：把某个扩展名绑到一个 exe 上。"""
+
+    ext: str = ""               # 不带点，例如 myext
+    prog_id: str = ""           # 空则由厂商+产品+扩展名派生
+    description: str = ""
+    exe: str = ""               # 目标 exe 的安装相对路径或文件名
+
+    def describe(self) -> str:
+        return f".{self.ext.lstrip('.')} → {self.exe}"
+
+
+@dataclass
 class Project:
     """安装包工程描述。"""
 
@@ -51,6 +93,14 @@ class Project:
     install_dir_name: str = ""      # 默认与产品名同名
     scope: str = "perMachine"       # perMachine / perUser
     files: list[FileEntry] = field(default_factory=list)
+
+    # ---- 高级选项 ----
+    ui_mode: str = "none"           # none / install_dir（带安装向导）
+    license_rtf: str = ""           # 许可协议 RTF，用于向导里的协议页
+    registry: list[RegEntry] = field(default_factory=list)
+    envvars: list[EnvEntry] = field(default_factory=list)
+    assocs: list[AssocEntry] = field(default_factory=list)
+    bundle: bool = False            # 额外产出 .exe 引导安装包（Burn）
 
     def __post_init__(self) -> None:
         if not self.install_dir_name:
@@ -88,6 +138,24 @@ class Project:
                 errors.append(f"安装路径重复（{rel or f.name}）：{seen[deployed]} 与 {f.source}")
             else:
                 seen[deployed] = f.source
+        if self.ui_mode not in ("none", "install_dir"):
+            errors.append(f"未知的安装界面类型：{self.ui_mode}")
+        if self.license_rtf and not os.path.isfile(self.license_rtf):
+            errors.append(f"许可协议 RTF 不存在：{self.license_rtf}")
+        names = {e.relative.replace("\\", "/").strip("/") or e.name for e in self.files}
+        for item in self.registry:
+            if not item.key.strip():
+                errors.append("注册表项缺少键路径。")
+            if item.kind not in ("string", "integer", "expandable"):
+                errors.append(f"注册表值的类型不支持：{item.kind}")
+        for item in self.envvars:
+            if not item.name.strip():
+                errors.append("环境变量缺少名称。")
+        for item in self.assocs:
+            if not item.ext.strip("."):
+                errors.append("文件关联缺少扩展名。")
+            if item.exe and item.exe.replace("\\", "/").strip("/") not in names:
+                errors.append(f"文件关联指向的 exe 不在安装清单里：{item.exe}")
         return errors
 
 
@@ -185,24 +253,127 @@ def _dir_block_lines(ordered: list[str], mapping: dict[str, str],
 
 
 # ---------------------------------------------------------------- v4 / v5
+def _file_lookup(comps) -> dict[str, str]:
+    """安装相对路径 / 文件名 → File Id，供文件关联的 TargetFile 使用。"""
+    mapping: dict[str, str] = {}
+    for _comp_id, file_id, entry in comps:
+        rel = entry.relative.replace("\\", "/").strip("/") or entry.name
+        mapping[rel] = file_id
+        mapping.setdefault(rel.lower(), file_id)
+        mapping.setdefault(entry.name.lower(), file_id)
+    return mapping
+
+
+def _extra_component_groups(project: Project, comps) -> tuple[list[str], list[str]]:
+    """生成注册表 / 环境变量 / 文件关联三组组件。
+
+    返回 (XML 行, 需要被 Feature 引用的 ComponentGroup Id 列表)。
+    """
+    lines: list[str] = []
+    refs: list[str] = []
+    seed = uuid.UUID(project.upgrade_code.strip("{}"))
+    keypath_key = (f"Software\\{project.manufacturer}\\{project.product_name}"
+                   f"\\Components")
+
+    def guid(tag: str, index: int) -> str:
+        return "{" + str(uuid.uuid5(seed, f"{tag}-{index}")).upper() + "}"
+
+    if project.registry:
+        refs.append("RegistryComponents")
+        lines.append('    <ComponentGroup Id="RegistryComponents">')
+        for index, item in enumerate(project.registry, start=1):
+            root = item.root if item.root else project.reg_root
+            lines.append(f'      <Component Id="cmp_reg_{index:03d}" '
+                         f'Guid="{guid("reg", index)}" Directory="INSTALLFOLDER">')
+            lines.append(f'        <RegistryKey Root="{root}" '
+                         f'Key="{escape(item.key.strip(chr(92)))}">')
+            name_attr = f' Name="{escape(item.name)}"' if item.name.strip() else ''
+            lines.append(f'          <RegistryValue{name_attr} Type="{item.kind}" '
+                         f'Value="{escape(item.value)}" KeyPath="yes" />')
+            lines.append('        </RegistryKey>')
+            lines.append('      </Component>')
+        lines.append('    </ComponentGroup>')
+
+    if project.envvars:
+        refs.append("EnvComponents")
+        lines.append('    <ComponentGroup Id="EnvComponents">')
+        for index, item in enumerate(project.envvars, start=1):
+            system = "yes" if item.system else "no"
+            part = "last" if item.append else "all"
+            lines.append(f'      <Component Id="cmp_env_{index:03d}" '
+                         f'Guid="{guid("env", index)}" Directory="INSTALLFOLDER">')
+            lines.append(f'        <Environment Id="env_{index:03d}" '
+                         f'Name="{escape(item.name)}" Value="{escape(item.value)}" '
+                         f'System="{system}" Action="set" Part="{part}" Permanent="no" />')
+            lines.append(f'        <RegistryValue Root="{project.reg_root}" '
+                         f'Key="{escape(keypath_key)}" Name="env{index:03d}" '
+                         f'Type="integer" Value="1" KeyPath="yes" />')
+            lines.append('      </Component>')
+        lines.append('    </ComponentGroup>')
+
+    if project.assocs:
+        refs.append("AssocComponents")
+        lines.append('    <ComponentGroup Id="AssocComponents">')
+        for index, item in enumerate(project.assocs, start=1):
+            ext = item.ext.strip().lstrip(".")
+            prog = (item.prog_id.strip()
+                    or f"{_slug(project.manufacturer)}.{_slug(project.product_name)}.{_slug(ext)}")
+            label = item.description or project.product_name
+            target = item.exe.replace("\\", "/").strip("/")
+            if target:
+                command = f'[INSTALLFOLDER]{escape(target)}'
+            else:
+                exes = [c for c in comps if c[2].is_exe]
+                command = f'[INSTALLFOLDER]{escape(exes[0][2].name)}' if exes else ""
+            lines.append(f'      <Component Id="cmp_assoc_{index:03d}" '
+                         f'Guid="{guid("assoc", index)}" Directory="INSTALLFOLDER">')
+            lines.append(f'        <RegistryKey Root="{project.reg_root}" '
+                         f'Key="Software\\Classes\\.{escape(ext)}">')
+            lines.append(f'          <RegistryValue Type="string" Value="{escape(prog)}" '
+                         f'KeyPath="yes" />')
+            lines.append('        </RegistryKey>')
+            lines.append(f'        <RegistryKey Root="{project.reg_root}" '
+                         f'Key="Software\\Classes\\{escape(prog)}">')
+            lines.append(f'          <RegistryValue Type="string" Value="{escape(label)}" />')
+            lines.append('          <RegistryKey Key="shell\\open\\command">')
+            lines.append(f'            <RegistryValue Type="string" '
+                         f'Value="&quot;{escape(command)}&quot; &quot;%1&quot;" />')
+            lines.append('          </RegistryKey>')
+            lines.append('        </RegistryKey>')
+            lines.append('      </Component>')
+        lines.append('    </ComponentGroup>')
+
+    return lines, refs
+
+
 def build_wxs_v4(project: Project) -> str:
     comps = _components(project)
     ordered_dirs, dir_map = _dir_plan(project)
+    extra_lines, extra_refs = _extra_component_groups(project, comps)
     lines: list[str] = []
     add = lines.append
 
     add('<?xml version="1.0" encoding="utf-8"?>')
     add('<!-- 由 WiX GUI 生成，WiX v4/v5 语法 -->')
-    add('<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">')
+    ns = 'xmlns="http://wixtoolset.org/schemas/v4/wxs"'
+    if project.ui_mode != "none":
+        ns += ' xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui"'
+    add(f'<Wix {ns}>')
     add(
         f'  <Package Name="{escape(project.product_name)}" '
         f'Manufacturer="{escape(project.manufacturer)}" '
         f'Version="{escape(project.version)}" '
         f'UpgradeCode="{project.upgrade_code}" '
-        f'Language="2052" Compressed="yes" Scope="{project.scope}">'
+        f'Language="2052" Codepage="936" Compressed="yes" Scope="{project.scope}">'
     )
     add('    <MajorUpgrade DowngradeErrorMessage="已安装更新版本，请先卸载。" />')
     add('    <MediaTemplate EmbedCab="yes" />')
+    if project.ui_mode != "none":
+        if project.license_rtf:
+            add(f'    <WixVariable Id="WixUILicenseRtf" '
+                f'Value="{escape(project.license_rtf)}" />')
+        add('    <ui:WixUI Id="WixUI_InstallDir" />')
+        add('    <Property Id="WIXUI_INSTALLDIR" Value="INSTALLFOLDER" />')
 
     root = "ProgramFiles6432Folder" if project.scope == "perMachine" else "LocalAppDataFolder"
     add(f'    <StandardDirectory Id="{root}">')
@@ -220,6 +391,8 @@ def build_wxs_v4(project: Project) -> str:
     add('      <ComponentGroupRef Id="MainComponents" />')
     if any(e.shortcut for e in project.files):
         add('      <ComponentGroupRef Id="ShortcutComponents" />')
+    for ref in extra_refs:
+        add(f'      <ComponentGroupRef Id="{ref}" />')
     add('    </Feature>')
     add('  </Package>')
 
@@ -273,6 +446,11 @@ def build_wxs_v4(project: Project) -> str:
         add('    </ComponentGroup>')
         add('  </Fragment>')
 
+    if extra_lines:
+        add('  <Fragment Id="ExtraFragment">')
+        lines.extend(extra_lines)
+        add('  </Fragment>')
+
     add('</Wix>')
     return "\n".join(lines) + "\n"
 
@@ -281,6 +459,7 @@ def build_wxs_v4(project: Project) -> str:
 def build_wxs_v3(project: Project) -> str:
     comps = _components(project)
     ordered_dirs, dir_map = _dir_plan(project)
+    extra_lines, extra_refs = _extra_component_groups(project, comps)
     lines: list[str] = []
     add = lines.append
 
@@ -289,13 +468,19 @@ def build_wxs_v3(project: Project) -> str:
     add('<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">')
     add(
         f'  <Product Id="*" Name="{escape(project.product_name)}" '
-        f'Language="2052" Version="{escape(project.version)}" '
+        f'Language="2052" Codepage="936" Version="{escape(project.version)}" '
         f'Manufacturer="{escape(project.manufacturer)}" '
         f'UpgradeCode="{project.upgrade_code}">'
     )
     add(f'    <Package InstallerVersion="500" Compressed="yes" InstallScope="{project.scope}" />')
     add('    <MajorUpgrade DowngradeErrorMessage="已安装更新版本，请先卸载。" />')
     add('    <MediaTemplate EmbedCab="yes" />')
+    if project.ui_mode != "none":
+        if project.license_rtf:
+            add(f'    <WixVariable Id="WixUILicenseRtf" '
+                f'Value="{escape(project.license_rtf)}" />')
+        add('    <UIRef Id="WixUI_InstallDir" />')
+        add('    <Property Id="WIXUI_INSTALLDIR" Value="INSTALLFOLDER" />')
 
     root = "ProgramFiles64Folder" if project.scope == "perMachine" else "LocalAppDataFolder"
     add('    <Directory Id="TARGETDIR" Name="SourceDir">')
@@ -315,6 +500,8 @@ def build_wxs_v3(project: Project) -> str:
     add('      <ComponentGroupRef Id="MainComponents" />')
     if any(e.shortcut for e in project.files):
         add('      <ComponentGroupRef Id="ShortcutComponents" />')
+    for ref in extra_refs:
+        add(f'      <ComponentGroupRef Id="{ref}" />')
     add('    </Feature>')
     add('  </Product>')
 
@@ -360,5 +547,38 @@ def build_wxs_v3(project: Project) -> str:
         add('    </ComponentGroup>')
         add('  </Fragment>')
 
+    if extra_lines:
+        add('  <Fragment>')
+        lines.extend(extra_lines)
+        add('  </Fragment>')
+
     add('</Wix>')
+    return "\n".join(lines) + "\n"
+
+
+# ---------------------------------------------------------------- Burn 引导包
+def build_bundle_wxs(project: Project, msi_file_name: str) -> str:
+    """生成 Burn 引导包：把一个 .msi 包成双击即安装的 .exe。"""
+    seed = uuid.UUID(project.upgrade_code.strip("{}"))
+    bundle_upgrade = "{" + str(uuid.uuid5(seed, "bundle")).upper() + "}"
+    lines = [
+        '<?xml version="1.0" encoding="utf-8"?>',
+        '<!-- 由 WiX GUI 生成的引导安装包（Burn） -->',
+        '<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"',
+        '     xmlns:bal="http://wixtoolset.org/schemas/v4/wxs/bal">',
+        f'  <Bundle Name="{escape(project.product_name)}" '
+        f'Version="{escape(project.version)}" '
+        f'Manufacturer="{escape(project.manufacturer)}" '
+        f'UpgradeCode="{bundle_upgrade}">',
+        '    <BootstrapperApplication>',
+        f'      <bal:WixStandardBootstrapperApplication Theme="hyperlinkLicense" '
+        f'LicenseUrl="https://www.gnu.org/licenses/old-licenses/gpl-2.0.html" />',
+        '    </BootstrapperApplication>',
+        '    <Chain>',
+        f'      <MsiPackage SourceFile="{escape(msi_file_name)}" Vital="yes" '
+        f'Compressed="yes" />',
+        '    </Chain>',
+        '  </Bundle>',
+        '</Wix>',
+    ]
     return "\n".join(lines) + "\n"

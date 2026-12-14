@@ -141,6 +141,23 @@ wix-gui releases <wix-gui@users.noreply.github.com>
    点 **② 构建 .msi 安装包** 直接编译，日志实时刷在下方，产物 `output\<名字>.msi`。
 6. **保存工程…** 把当前配置存成 `.json`，下次 **载入工程…** 接着改。
 
+### 高级选项（右上「高级选项」页）
+
+![高级选项](assets/screenshot-advanced.png)
+
+| 能力 | 怎么用 | 生成的 WiX |
+| --- | --- | --- |
+| 安装向导 | 勾上「安装向导」（默认开） | `ui:WixUI WixUI_InstallDir` + `WIXUI_INSTALLDIR`，装的时候能选目录、看许可、有上一步/下一步 |
+| 许可协议页 | `选择 RTF…` 挑一个 .rtf | `WixVariable WixUILicenseRtf` |
+| 注册表写入 | 填根键 / 键路径 / 值名 / 值 / 类型（`string` `integer` `expandable`） | 一组 `RegistryComponents` 组件 |
+| 环境变量 | 名称 / 值 / 用户或系统 / 是否追加到 PATH | 一组 `EnvComponents` 组件（卸载时自动删） |
+| 文件关联 | 扩展名 / 目标 exe 的安装相对路径 / 描述 | 写 `Software\Classes\.ext` 与 `...\shell\open\command` |
+| 引导安装包 | 勾上「同时产出 .exe」 | 用 Burn 把 msi 包成 `<名字>-setup.exe`，双击即装 |
+| 绿色版 | 点「导出绿色版 ZIP」 | 按安装目录结构打 zip，解压即用、不写注册表 |
+
+> 安装向导需要 `WixToolset.UI.wixext`，引导包需要 `WixToolset.BootstrapperApplications.wixext`。
+> 本机第一次构建会自动联网取（`wix extension add --global`），之后离线可用。
+
 ---
 
 ## 五、从源码跑（给开发者）
