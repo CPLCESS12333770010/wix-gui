@@ -135,6 +135,19 @@ def find_wix_tools(explicit: str | None) -> Path | None:
     return None
 
 
+def kill_running_app() -> None:
+    """打包前先结束正在运行的 wix-gui，否则 dist 目录被占用、删不掉（WinError 32）。"""
+    if sys.platform != "win32":
+        return
+    try:
+        code = subprocess.run(["taskkill", "/IM", f"{APP}.exe", "/F"],
+                              capture_output=True, timeout=30).returncode
+        if code == 0:
+            print("已结束正在运行的 wix-gui.exe（它会锁住 dist 目录）")
+    except Exception:                                 # noqa: BLE001
+        pass
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--onefile", action="store_true", help="打成单个 exe")
@@ -148,6 +161,7 @@ def main() -> int:
     if not (ROOT / "main.py").is_file():
         raise SystemExit(f"没找到 main.py，当前根目录：{ROOT}")
 
+    kill_running_app()
     for path in (DIST, BUILD):
         if path.is_dir():
             shutil.rmtree(path, ignore_errors=True)

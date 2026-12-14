@@ -10,8 +10,14 @@ from __future__ import annotations
 import os
 import posixpath
 import uuid
+import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
-from xml.sax.saxutils import escape
+from xml.sax.saxutils import escape as _xml_escape
+
+
+def escape(text: str) -> str:
+    """XML 属性值转义：除了 & < > 还要把 " 转掉，否则含引号的值写出来不是合法 XML。"""
+    return _xml_escape(str(text), {'"': "&quot;"})
 
 
 @dataclass
@@ -582,3 +588,170 @@ def build_bundle_wxs(project: Project, msi_file_name: str) -> str:
         '</Wix>',
     ]
     return "\n".join(lines) + "\n"
+
+
+# ---------------------------------------------------------------- 反向读 .wxs
+_KIND_BY_TYPE = {"string": "string", "integer": "integer",
+                 "expandable": "expandable", "binary": "string"}
+
+
+def _split_tag(tag: str) -> tuple[str, str]:
+    """'{ns}Name' → (ns, 'Name')；无命名空间返回 ('', tag)。"""
+    if tag.startswith("{"):
+        ns, _, name = tag[1:].partition("}")
+        return ns, name
+    return "", tag
+
+
+def _children(elem, ns: str, name: str):
+    return elem.findall(f"{{{ns}}}{name}" if ns else name)
+
+
+_STANDARD_DIRS = {
+    "TARGETDIR", "ProgramFilesFolder", "ProgramFiles64Folder",
+    "ProgramFiles6432Folder", "ProgramFiles", "LocalAppDataFolder",
+    "AppDataFolder", "CommonAppDataFolder", "DesktopFolder",
+    "ProgramMenuFolder", "StartMenuFolder", "WindowsFolder",
+}
+
+
+def parse_wxs(text: str) -> Project:
+    """把一份 .wxs 尽量还原成 Project（可视化编辑用）。
+
+    只认本工具生成过的结构与常见手写写法：产品信息 / 目录树 + 文件 / 快捷方式 /
+    RegistryKey 注册表树 / Environment。ProgId、CustomAction 之类保持原样不进模型。
+    """
+    root = ET.fromstring(text)
+    ns, _ = _split_tag(root.tag)
+    pkg = None
+    for tag in ("Package", "Product"):
+        found = _children(root, ns, tag)
+        if found:
+            pkg = found[0]
+            break
+    if pkg is None:
+        raise ValueError("这不是一个 WiX 源文件：找不到 Package / Product 节点。")
+
+    def attr(elem, name: str, default: str = "") -> str:
+        return elem.get(name, default) or default
+
+    scope = attr(pkg, "Scope") or "perMachine"
+    install_scope = _children(pkg, ns, "Package")
+    if install_scope:
+        scope = attr(install_scope[0], "InstallScope", scope)
+
+    project = Project(
+        product_name=attr(pkg, "Name", "MyApp"),
+        manufacturer=attr(pkg, "Manufacturer", "MyCompany"),
+        version=attr(pkg, "Version", "1.0.0"),
+        upgrade_code=attr(pkg, "UpgradeCode") or attr(pkg, "Id"),
+        scope=scope if scope in ("perMachine", "perUser") else "perMachine",
+    )
+    if not _guid_ok(project.upgrade_code):
+        project.upgrade_code = "{" + str(uuid.uuid4()).upper() + "}"
+
+    # ---- 目录树：算出每个 Directory Id 相对安装根的位置
+    rel_of: dict[str, str] = {}
+    install_root_ids = {"INSTALLFOLDER", "INSTALLLOCATION"}
+
+    def walk(elem, stack: list[str], inside_root: bool,
+             parent_standard: bool = False) -> None:
+        for child in list(elem):
+            _, tag = _split_tag(child.tag)
+            if tag == "StandardDirectory":
+                walk(child, stack, inside_root, True)
+                continue
+            if tag != "Directory":
+                walk(child, stack, inside_root, parent_standard)
+                continue
+            dir_id = attr(child, "Id")
+            name = attr(child, "Name")
+            is_std = dir_id in _STANDARD_DIRS or dir_id.endswith("Folder")
+            becomes_root = (dir_id in install_root_ids
+                            or (not inside_root and not is_std
+                                and parent_standard and bool(name)))
+            now_inside = inside_root or becomes_root
+            if now_inside and name and not becomes_root:
+                stack = stack + [name]
+            if dir_id:
+                rel_of[dir_id] = "/".join(stack)
+            walk(child, stack, now_inside, is_std)
+
+    walk(root, [], False)
+
+    # ---- 组件里的文件 + 快捷方式
+    targets: set[str] = set()
+    for shortcut in root.iter(f"{{{ns}}}Shortcut" if ns else "Shortcut"):
+        target = (shortcut.get("Target") or "").replace("\\", "/")
+        if target.startswith("[") and "]" in target:
+            dir_id, _, rest = target[1:].partition("]")
+            targets.add(posixpath.join(rel_of.get(dir_id, ""), rest.strip("/")))
+        elif target:
+            targets.add(target.lstrip("/"))
+
+    entries: list[FileEntry] = []
+    for component in root.iter(f"{{{ns}}}Component" if ns else "Component"):
+        dir_id = attr(component, "Directory")
+        for file_elem in list(component):
+            _, tag = _split_tag(file_elem.tag)
+            if tag != "File":
+                continue
+            source = attr(file_elem, "Source")
+            name = attr(file_elem, "Name") or (os.path.basename(source) if source else "")
+            if not source:
+                continue
+            rel = rel_of.get(dir_id, "")
+            relative = posixpath.join(rel, name) if rel else ""
+            wants_shortcut = name.lower().endswith(".exe") and (
+                relative in targets or name in targets)
+            entries.append(FileEntry(source, shortcut=wants_shortcut, relative=relative))
+    project.files = entries
+
+    # ---- 注册表：只认 RegistryKey 树（键路径写法的那些）
+    #      Software\Classes 下的是文件关联，导入时忽略（改完再生成会自动重写）
+    registry: list[RegEntry] = []
+    for component in root.iter(f"{{{ns}}}Component" if ns else "Component"):
+        for child in list(component):
+            if _split_tag(child.tag)[1] != "RegistryKey":
+                continue
+            key_path = (child.get("Key") or "").lower()
+            if key_path.startswith("software\\classes") or key_path.endswith("\\components"):
+                continue
+            _collect_registry(child, ns, attr(child, "Root", "HKLM"), "", registry)
+    project.registry = registry
+
+    # ---- 环境变量
+    envvars: list[EnvEntry] = []
+    for env_elem in root.iter(f"{{{ns}}}Environment" if ns else "Environment"):
+        name = attr(env_elem, "Name")
+        if name.startswith("*"):
+            name = name[1:]
+        envvars.append(EnvEntry(name=name, value=attr(env_elem, "Value"),
+                                system=attr(env_elem, "System", "yes").lower() == "yes",
+                                append=attr(env_elem, "Part", "all").lower() == "last"))
+    project.envvars = envvars
+
+    # ---- 安装向导 / 许可协议
+    ui_tags = [e for e in root.iter() if _split_tag(e.tag)[1] == "WixUI"]
+    loose_ui = [e for e in root.iter() if _split_tag(e.tag)[1] == "UIRef"]
+    project.ui_mode = "install_dir" if (ui_tags or loose_ui) else "none"
+    for var in root.iter(f"{{{ns}}}WixVariable" if ns else "WixVariable"):
+        if attr(var, "Id") == "WixUILicenseRtf":
+            project.license_rtf = attr(var, "Value")
+    return project
+
+
+def _collect_registry(elem, ns: str, root_key: str, prefix: str,
+                      out: list[RegEntry]) -> None:
+    key = elem.get("Key", "")
+    full = f"{prefix}\\{key}".lstrip("\\") if key else prefix
+    root_key = elem.get("Root", root_key)
+    for child in list(elem):
+        _, tag = _split_tag(child.tag)
+        if tag == "RegistryValue":
+            out.append(RegEntry(
+                root=root_key, key=full, name=child.get("Name", ""),
+                value=child.get("Value", ""),
+                kind=_KIND_BY_TYPE.get(child.get("Type", "string").lower(), "string")))
+        elif tag == "RegistryKey":
+            _collect_registry(child, ns, root_key, full, out)

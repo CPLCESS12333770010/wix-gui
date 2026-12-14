@@ -54,3 +54,17 @@ out2 = os.path.join(ROOT, "assets", "screenshot-advanced.png")
 ok2 = pix2.save(out2, "PNG")
 print("saved", ok2, out2, pix2.width(), pix2.height(),
       os.path.getsize(out2) if ok2 else 0)
+
+# 第三张：XML 预览页（含导入/另存为按钮）
+from generator import Project
+demo = Project(product_name="MyApp", manufacturer="MyCompany", version="1.0.0",
+               upgrade_code=win.edt_upgrade.text(), scope="perMachine",
+               files=list(win.entries), ui_mode="install_dir")
+win.preview.setPlainText(app_mod.generator.build_wxs_v4(demo))
+win.tabs.setCurrentIndex(2)
+app.processEvents()
+pix3 = win.grab()
+out3 = os.path.join(ROOT, "assets", "screenshot-preview.png")
+ok3 = pix3.save(out3, "PNG")
+print("saved", ok3, out3, pix3.width(), pix3.height(),
+      os.path.getsize(out3) if ok3 else 0)

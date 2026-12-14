@@ -121,6 +121,7 @@ class MainWindow(QMainWindow):
         self.tabs = QTabWidget()
         self.tabs.addTab(self._build_files_panel(), "安装文件")
         self.tabs.addTab(self._build_advanced_panel(), "高级选项")
+        self.tabs.addTab(self._build_preview_panel(), "XML 预览")
         splitter.addWidget(self.tabs)
         splitter.setStretchFactor(0, 0)
         splitter.setStretchFactor(1, 1)
@@ -191,8 +192,119 @@ class MainWindow(QMainWindow):
         return box
 
     # ---------- 高级选项 ----------
-    @staticmethod
-    def _mini_table(headers: list[str]) -> QTableWidget:
+    def _build_preview_panel(self) -> QWidget:
+        box = QWidget()
+        lay = QVBoxLayout(box)
+        lay.setContentsMargins(8, 8, 8, 8)
+        bar = QHBoxLayout()
+        btn_refresh = QPushButton("刷新预览")
+        btn_refresh.clicked.connect(self.on_refresh_preview)
+        btn_import = QPushButton("从 .wxs 导入…")
+        btn_import.clicked.connect(self.on_load_wxs)
+        btn_export = QPushButton("另存为 .wxs…")
+        btn_export.clicked.connect(self.on_save_wxs)
+        for btn in (btn_refresh, btn_import, btn_export):
+            bar.addWidget(btn)
+        bar.addStretch(1)
+        self.lbl_preview = QLabel("预览是按当前填写内容生成的 WiX 源码；改完再点刷新。")
+        self.lbl_preview.setStyleSheet("color:#666; font-size:11px;")
+        bar.addWidget(self.lbl_preview)
+        lay.addLayout(bar)
+
+        self.preview = QPlainTextEdit()
+        self.preview.setReadOnly(True)
+        mono = QFont("Consolas")
+        mono.setStyleHint(QFont.Monospace)
+        mono.setPointSize(9)
+        self.preview.setFont(mono)
+        self.preview.setLineWrapMode(QPlainTextEdit.NoWrap)
+        lay.addWidget(self.preview, 1)
+        return box
+
+    def on_refresh_preview(self) -> None:
+        self.read_shortcut_flags()
+        project = self.collect_project()
+        if project is None:
+            return
+        syntax = builder.wxs_syntax()
+        text = (generator.build_wxs_v3(project) if syntax == "v3"
+                else generator.build_wxs_v4(project))
+        self.preview.setPlainText(text)
+        self.tabs.setCurrentIndex(2)
+        self.write(f"[OK] 预览已刷新（{syntax} 语法，{len(text.splitlines())} 行）")
+
+    def on_load_wxs(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(self, "导入 WiX 源文件", str(HERE),
+                                              "WiX 源文件 (*.wxs)")
+        if not path:
+            return
+        try:
+            text = Path(path).read_text(encoding="utf-8-sig")
+            project = generator.parse_wxs(text)
+        except Exception as exc:                      # noqa: BLE001
+            QMessageBox.critical(self, "解析失败", str(exc))
+            return
+        self.apply_project(project)
+        self.preview.setPlainText(text)
+        self.tabs.setCurrentIndex(0)
+        self.write(f"[OK] 已导入 {path}：{len(project.files)} 个文件、"
+                   f"{len(project.registry)} 条注册表、{len(project.envvars)} 条环境变量")
+
+    def on_save_wxs(self) -> None:
+        self.read_shortcut_flags()
+        project = self.collect_project()
+        if project is None:
+            return
+        path, _ = QFileDialog.getSaveFileName(self, "另存为 .wxs", str(HERE / "main.wxs"),
+                                              "WiX 源文件 (*.wxs)")
+        if not path:
+            return
+        syntax = builder.wxs_syntax()
+        text = (generator.build_wxs_v3(project) if syntax == "v3"
+                else generator.build_wxs_v4(project))
+        Path(path).write_text(text, encoding="utf-8")
+        self.write(f"[OK] 已保存 {path}（{syntax} 语法）")
+
+    def apply_project(self, project: Project) -> None:
+        """把 Project 灌回界面（导入 .wxs / 载入工程共用）。"""
+        self.edt_name.setText(project.product_name)
+        self.edt_vendor.setText(project.manufacturer)
+        self.edt_version.setText(project.version)
+        self.edt_upgrade.setText(project.upgrade_code)
+        self.edt_dirname.setText(project.install_dir_name)
+        index = self.cmb_scope.findData(project.scope)
+        if index >= 0:
+            self.cmb_scope.setCurrentIndex(index)
+        self.chk_ui.setChecked(project.ui_mode != "none")
+        self.chk_bundle.setChecked(project.bundle)
+        self._license_rtf = project.license_rtf
+        self.lbl_rtf.setText(f"许可协议 RTF：{project.license_rtf}" if project.license_rtf
+                             else "许可协议 RTF：未选择（用默认占位文本）")
+        self.entries = list(project.files)
+        self.sync_table()
+
+        self.tbl_reg.setRowCount(0)
+        for item in project.registry:
+            index = self.tbl_reg.rowCount()
+            self.tbl_reg.insertRow(index)
+            for col, text in enumerate([item.root, item.key, item.name, item.value, item.kind]):
+                self.tbl_reg.setItem(index, col, QTableWidgetItem(text))
+        self.tbl_env.setRowCount(0)
+        for item in project.envvars:
+            index = self.tbl_env.rowCount()
+            self.tbl_env.insertRow(index)
+            for col, text in enumerate([item.name, item.value,
+                                        "系统" if item.system else "用户",
+                                        "是" if item.append else "否"]):
+                self.tbl_env.setItem(index, col, QTableWidgetItem(text))
+        self.tbl_assoc.setRowCount(0)
+        for item in project.assocs:
+            index = self.tbl_assoc.rowCount()
+            self.tbl_assoc.insertRow(index)
+            for col, text in enumerate([item.ext, item.exe, item.description]):
+                self.tbl_assoc.setItem(index, col, QTableWidgetItem(text))
+
+    def _mini_table(self, headers: list[str]) -> QTableWidget:
         table = QTableWidget(0, len(headers))
         table.setHorizontalHeaderLabels(headers)
         table.verticalHeader().setVisible(False)
@@ -377,10 +489,13 @@ class MainWindow(QMainWindow):
         btn_save.clicked.connect(self.on_save_project)
         btn_load = QPushButton("载入工程…")
         btn_load.clicked.connect(self.on_load_project)
+        btn_wxs_load = QPushButton("导入 .wxs…")
+        btn_wxs_load.clicked.connect(self.on_load_wxs)
         btn_clear = QPushButton("清空日志")
         btn_clear.clicked.connect(lambda: self.log.clear())
 
-        for btn in (self.btn_wxs, self.btn_msi, btn_open, btn_zip, btn_save, btn_load):
+        for btn in (self.btn_wxs, self.btn_msi, btn_open, btn_zip, btn_wxs_load,
+                    btn_save, btn_load):
             btn.setMinimumHeight(34)
             lay.addWidget(btn)
         lay.addStretch(1)
@@ -519,6 +634,7 @@ class MainWindow(QMainWindow):
         out_dir.mkdir(parents=True, exist_ok=True)
         wxs_path = out_dir / "main.wxs"
         wxs_path.write_text(text, encoding="utf-8")
+        self.preview.setPlainText(text)
         self.write(f"[OK] 已生成 {wxs_path}（{syntax} 语法，{len(project.files)} 个文件）")
         self.statusBar().showMessage(f"已生成 {wxs_path}")
 
@@ -661,46 +777,39 @@ class MainWindow(QMainWindow):
                                      str(item.get("relative") or "")))
         if bad:
             self.write(f"[警告] 跳过 {len(bad)} 条无 source 字段的文件记录。")
-        self.edt_name.setText(str(data.get("product_name", "")))
-        self.edt_vendor.setText(data.get("manufacturer", ""))
-        self.edt_version.setText(data.get("version", ""))
-        self.edt_upgrade.setText(data.get("upgrade_code", ""))
-        self.edt_dirname.setText(data.get("install_dir_name", ""))
-        index = self.cmb_scope.findData(data.get("scope", "perMachine"))
-        if index >= 0:
-            self.cmb_scope.setCurrentIndex(index)
         self.edt_msiname.setText(str(data.get("msi_name", "installer")))
-        self.entries = entries
-        self.sync_table()
 
-        # 高级选项回填
-        self.chk_ui.setChecked(data.get("ui_mode", "install_dir") != "none")
-        self.chk_bundle.setChecked(bool(data.get("bundle", False)))
-        rtf = str(data.get("license_rtf") or "")
-        self._license_rtf = rtf
-        self.lbl_rtf.setText(f"许可协议 RTF：{rtf}" if rtf
-                             else "许可协议 RTF：未选择（用默认占位文本）")
+        project = Project(
+            product_name=str(data.get("product_name", "")),
+            manufacturer=str(data.get("manufacturer", "")),
+            version=str(data.get("version", "")),
+            upgrade_code=str(data.get("upgrade_code", "")),
+            install_dir_name=str(data.get("install_dir_name", "")),
+            scope=str(data.get("scope", "perMachine")),
+            files=entries,
+            ui_mode=str(data.get("ui_mode", "install_dir")),
+            license_rtf=str(data.get("license_rtf") or ""),
+            bundle=bool(data.get("bundle", False)),
+        )
+        for item in data.get("registry") or []:
+            if isinstance(item, dict):
+                project.registry.append(generator.RegEntry(
+                    root=str(item.get("root", "HKLM")), key=str(item.get("key", "")),
+                    name=str(item.get("name", "")), value=str(item.get("value", "")),
+                    kind=str(item.get("kind", "string"))))
+        for item in data.get("envvars") or []:
+            if isinstance(item, dict):
+                project.envvars.append(generator.EnvEntry(
+                    name=str(item.get("name", "")), value=str(item.get("value", "")),
+                    system=bool(item.get("system", True)),
+                    append=bool(item.get("append", False))))
+        for item in data.get("assocs") or []:
+            if isinstance(item, dict):
+                project.assocs.append(generator.AssocEntry(
+                    ext=str(item.get("ext", "")), exe=str(item.get("exe", "")),
+                    description=str(item.get("description", ""))))
 
-        def fill(table: QTableWidget, rows, to_cells) -> None:
-            table.setRowCount(0)
-            for item in rows if isinstance(rows, list) else []:
-                if not isinstance(item, dict):
-                    continue
-                index = table.rowCount()
-                table.insertRow(index)
-                for col, text in enumerate(to_cells(item)):
-                    table.setItem(index, col, QTableWidgetItem(str(text)))
-
-        fill(self.tbl_reg, data.get("registry"),
-             lambda d: [d.get("root", "HKLM"), d.get("key", ""), d.get("name", ""),
-                        d.get("value", ""), d.get("kind", "string")])
-        fill(self.tbl_env, data.get("envvars"),
-             lambda d: [d.get("name", ""), d.get("value", ""),
-                        "系统" if d.get("system", True) else "用户",
-                        "是" if d.get("append", False) else "否"])
-        fill(self.tbl_assoc, data.get("assocs"),
-             lambda d: [d.get("ext", ""), d.get("exe", ""), d.get("description", "")])
-
+        self.apply_project(project)
         self.write(f"[OK] 已载入工程：{path}（{len(self.entries)} 个文件）")
 
 

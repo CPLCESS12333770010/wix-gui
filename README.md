@@ -1,5 +1,7 @@
 # WiX GUI —— 不写一行 XML，把文件打成 MSI 安装包
 
+[English](README.en.md)
+
 给 [WiX Toolset](https://wixtoolset.org/) 套一个图形界面：填产品名、拖文件、勾快捷方式，
 点一下就出 `.msi`。不用背 `.wxs` 语法，也不用记 `candle` / `light` 的参数。
 
@@ -155,6 +157,20 @@ wix-gui releases <wix-gui@users.noreply.github.com>
 | 引导安装包 | 勾上「同时产出 .exe」 | 用 Burn 把 msi 包成 `<名字>-setup.exe`，双击即装 |
 | 绿色版 | 点「导出绿色版 ZIP」 | 按安装目录结构打 zip，解压即用、不写注册表 |
 
+### 可视化编辑已有的 .wxs
+
+右上多了第三个页签 **XML 预览**，底部工具栏也有 **导入 .wxs…**：
+
+![XML 预览](assets/screenshot-preview.png)
+
+- **预览**：随时按当前填写内容生成源码，只读，可全选复制。
+- **导入**：读一份已有的 `.wxs`（v3 / v4 都认），把产品信息、目录树与文件、快捷方式、
+  `RegistryKey` 注册表项、`Environment` 环境变量、是否用向导，全部灌回界面；改完再
+  「② 构建 .msi」或「另存为 .wxs…」。
+- 导入时 `Software\Classes` 下的文件关联项与本工具写的 KeyPath 标记会自动忽略
+  （重新生成会按界面重写），`CustomAction` 之类手写的高级元素不在表单里改，但预览里原样保留。
+- 回归测试：`python tools\roundtrip_test.py`（生成 → 解析回 → 再编译，v3/v4 各一遍）。
+
 > 安装向导需要 `WixToolset.UI.wixext`，引导包需要 `WixToolset.BootstrapperApplications.wixext`。
 > 本机第一次构建会自动联网取（`wix extension add --global`），之后离线可用。
 
@@ -185,12 +201,14 @@ WiX 7 用新命令 `wix build main.wxs -o out.msi`；如果换到只有 WiX v3 �
 
 ```
 wix-gui\
-├─ main.py            # Qt6 窗口层：3 个面板 + 事件 + BuildWorker(QThread)
-├─ generator.py       # 纯数据 → XML，无 Qt 依赖（Project/FileEntry → wxs）
+├─ main.py            # Qt6 窗口层：3 个面板 + 3 个页签 + 事件 + BuildWorker(QThread)
+├─ generator.py       # 纯数据 → XML，无 Qt 依赖（Project/FileEntry → wxs，parse_wxs 反解）
 ├─ builder.py         # 工具链探测 + 子进程编译，无 Qt 依赖
 ├─ selftest.py        # 命令行端到端：wxs → msi
 ├─ test_recursive.py  # 回归测试：多快捷方式 + 子目录，编完 msiexec /a 解包核对层级
 ├─ ui_selftest.py     # 离屏点按钮的 UI 功能测试
+├─ tools\adv_selftest.py     # 向导 + 注册表 + 环境变量 + 关联 + 引导包
+├─ tools\roundtrip_test.py   # wxs → 解析回 → 再编译（可视化编辑回归）
 ├─ CMakeLists.txt     # check / run / test / dist 四个伪目标
 ├─ run.bat            # 双击启动
 ├─ tools\             # make_dist.py / make_src.py / sign_release.ps1 / gen_guid.pl
@@ -207,6 +225,8 @@ wix-gui\
 ```powershell
 python selftest.py        # 命令行链路，产出 output\installer.msi
 python test_recursive.py  # 多快捷方式 + 子目录结构，编完 msiexec /a 解包核对
+python tools\adv_selftest.py     # 向导 + 注册表 + 环境变量 + 关联 + 引导包
+python tools\roundtrip_test.py   # wxs 反向解析后再编译
 $env:QT_QPA_PLATFORM='offscreen'; python ui_selftest.py   # 界面按钮链路
 ```
 
