@@ -121,6 +121,7 @@ Both live in the **Existing package / upgrade patch** box on the *Advanced* tab.
 | --- | --- |
 | **Open .msi…** | Reads the MSI database through `msi.dll` via `ctypes` (no pywin32): product name, version, UpgradeCode, ProductCode, install scope, directory tree + files, shortcuts, registry, environment variables and whether a wizard is used are all restored into the UI |
 | **Match sources…** | A decompiled MSI knows *where* files install but not *where they came from*. Pick a folder and the tool resolves each entry by relative path → file name → recursive search |
+| **Extract .msi…** | Unpacks the package with an administrative install (`msiexec /a`) into a folder of your choice, **no admin rights needed**, directory tree preserved; if a file list is already loaded, the sources are pointed at the extracted files |
 | **Create .msp patch…** | Pick the previously shipped MSI as the baseline; the current project becomes the new version and a `.msp` is produced. Users double-click the patch to update in place — no uninstall, no full reinstall, a fraction of the size |
 
 Two hard requirements are handled for you:
@@ -188,6 +189,7 @@ wix-gui\
 ├─ tools\roundtrip_test.py    # wxs → parse back → rebuild (visual editing regression)
 ├─ tools\msi_import_test.py   # MSI decompile regression (14 assertions)
 ├─ tools\patch_module_test.py # two MSI versions → .msp regression
+├─ tools\extract_test.py      # MSI extraction regression
 └─ CMakeLists.txt     # check / run / test / dist pseudo targets
 ```
 
@@ -200,6 +202,7 @@ python tools\adv_selftest.py
 python tools\roundtrip_test.py
 python tools\msi_import_test.py
 python tools\patch_module_test.py
+python tools\extract_test.py
 $env:QT_QPA_PLATFORM='offscreen'; python ui_selftest.py
 ```
 
@@ -231,6 +234,8 @@ Public key: [`assets/wix-gui-pubkey.asc`](assets/wix-gui-pubkey.asc).
 - WiX v3 mode has no install wizard page for licence RTF, and no Burn bootstrapper.
 - Patches are incremental `.msp` only, and require the same ProductCode; no patch
   sequencing across several patches, no `.mst` transform editing, no cross-language patches.
+- Extraction handles `.msi`. A Burn `.exe` bootstrapper is not unpacked directly: run it
+  once with `/layout <dir>` (needs elevation) to dump the inner MSI, then extract that.
 - UI is Chinese; this English README covers usage, the interface itself is not localised.
 
 ## 9. License

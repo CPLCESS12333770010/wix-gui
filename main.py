@@ -388,8 +388,12 @@ class MainWindow(QMainWindow):
         row1.addStretch(1)
         gl.addLayout(row1)
         row2 = QHBoxLayout()
+        self.btn_extract = QPushButton("解包 .msi…")
+        self.btn_extract.setToolTip("把安装包里的文件原样提取到指定目录（管理安装，不需要管理员）")
+        self.btn_extract.clicked.connect(self.on_extract_msi)
         self.btn_patch = QPushButton("生成增量补丁 .msp…（拿上次的 MSI 做基线）")
         self.btn_patch.clicked.connect(self.on_make_patch)
+        row2.addWidget(self.btn_extract)
         row2.addWidget(self.btn_patch)
         row2.addStretch(1)
         gl.addLayout(row2)
@@ -452,6 +456,37 @@ class MainWindow(QMainWindow):
         self.write(f"[OK] 源文件匹配：命中 {hit}，缺 {miss}")
         if miss:
             self.write("[警告] 还有文件没找到，编译前要手工指定或补上文件。")
+
+    def on_extract_msi(self) -> None:
+        """把 MSI 里的文件解包出来（msiexec /a，不需要管理员）。"""
+        path, _ = QFileDialog.getOpenFileName(self, "选择要解包的安装包", str(HERE),
+                                              "Windows 安装包 (*.msi)")
+        if not path:
+            return
+        folder = QFileDialog.getExistingDirectory(self, "解包到哪个目录", str(HERE))
+        if not folder:
+            return
+        try:
+            count, total = msi_import.extract_msi(path, folder, log=self.write)
+        except Exception as exc:                      # noqa: BLE001
+            self.write(f"[错误] {exc}")
+            QMessageBox.critical(self, "解包失败", str(exc))
+            return
+        filled = ""
+        if self.entries:
+            # 顺手把解出来的文件当源文件，省得再点一次「匹配源文件夹」
+            try:
+                project = self.collect_project()
+                if project is not None:
+                    hit, miss = msi_import.fill_sources(project, folder)
+                    if hit:
+                        self.apply_project(project)
+                        filled = f"\n已自动把 {hit} 个源文件指向解包目录" + (
+                            f"（{miss} 个没对上）" if miss else "")
+            except Exception:                            # noqa: BLE001
+                pass
+        QMessageBox.information(self, "解包完成",
+                                f"已解出 {count} 个文件（{total:,} 字节）到：\n{folder}{filled}")
 
     def on_make_patch(self) -> None:
         """拿旧 MSI 当基线，把当前工程当新版本，打一个 .msp 增量补丁。"""

@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import ctypes
 import os
+import subprocess
 import uuid
 from ctypes import wintypes
 from pathlib import Path
@@ -293,5 +294,32 @@ def fill_sources(project: Project, folder: str) -> tuple[int, int]:
             entry.source = str(found)
             hit += 1
     return hit, miss
+
+
+def extract_msi(msi_path: str | Path, target_dir: str | Path, log=print) -> tuple[int, int]:
+    """把 MSI 里的文件解包到目录（管理安装 msiexec /a，不需要管理员权限）。
+
+    返回 (解出的文件数, 字节数)。
+    """
+    msi = Path(msi_path).resolve()
+    target = Path(target_dir).resolve()
+    if not msi.is_file():
+        raise MsiReadError(f"找不到文件：{msi}")
+    target.mkdir(parents=True, exist_ok=True)
+    log_path = target.parent / f"_extract_{msi.stem}.log"
+    cmd = ["msiexec", "/a", str(msi), "/qn", f"TARGETDIR={target}",
+           "/l*v", str(log_path)]
+    log("$ " + " ".join(cmd))
+    proc = subprocess.run(cmd, capture_output=True, text=True, errors="replace",
+                          creationflags=0x08000000)
+    if proc.returncode != 0:
+        tail = (proc.stderr or proc.stdout).strip().splitlines()
+        raise MsiReadError(
+            f"解包失败（msiexec 返回 {proc.returncode}）："
+            + (tail[-1] if tail else f"日志见 {log_path}"))
+    files = [p for p in target.rglob("*") if p.is_file()]
+    total = sum(p.stat().st_size for p in files)
+    log(f"[OK] 解出 {len(files)} 个文件，共 {total:,} 字节")
+    return len(files), total
 
 

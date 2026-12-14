@@ -165,6 +165,7 @@ wix-gui releases <wix-gui@users.noreply.github.com>
 | --- | --- |
 | **打开现成 .msi…** | 用 `msi.dll` 直接读 MSI 数据库（不需要 pywin32），把产品名、版本、UpgradeCode、ProductCode、安装范围、目录树与文件、快捷方式、注册表、环境变量、是否带向导，全部还原到界面 |
 | **匹配源文件夹…** | 反解出来的文件只有「安装到哪里」，没有「从哪来」；点它选一个文件夹，按「相对路径 → 文件名 → 递归找」三级顺序把源文件对回去 |
+| **解包 .msi…** | 用管理安装 `msiexec /a` 把包装里的文件原样倒到指定目录（**不需要管理员**），目录层级保留；如果界面上已经有文件列表，还会顺手把源文件指向解包目录 |
 | **生成增量补丁 .msp…** | 选上一个版本的 MSI 当基线，当前工程当新版本，产出 `.msp`；用户双击补丁即可原地升级，不必卸载重装，体积远小于完整包 |
 
 补丁的两个硬性前提，工具已经替你处理：
@@ -248,6 +249,7 @@ wix-gui\
 ├─ tools\roundtrip_test.py   # wxs → 解析回 → 再编译（可视化编辑回归）
 ├─ tools\msi_import_test.py  # 现成 MSI 反解回归（14 项断言）
 ├─ tools\patch_module_test.py # 两版 MSI → .msp 补丁回归
+├─ tools\extract_test.py     # MSI 解包回归
 ├─ CMakeLists.txt     # check / run / test / dist 四个伪目标
 ├─ run.bat            # 双击启动
 ├─ tools\             # make_dist.py / make_src.py / sign_release.ps1 / gen_guid.pl
@@ -268,6 +270,7 @@ python tools\adv_selftest.py     # 向导 + 注册表 + 环境变量 + 关联 + 
 python tools\roundtrip_test.py   # wxs 反向解析后再编译
 python tools\msi_import_test.py  # 现成 MSI 反解（14 项断言）
 python tools\patch_module_test.py # 两版 MSI 打 .msp 增量补丁
+python tools\extract_test.py     # MSI 解包后核对文件与内容
 $env:QT_QPA_PLATFORM='offscreen'; python ui_selftest.py   # 界面按钮链路
 ```
 
@@ -337,6 +340,8 @@ powershell -ExecutionPolicy Bypass -File tools\sign_release.ps1
 - MSI 只打 x64；要 x86 得改 `builder.py` 里的 `-arch x64`。
 - 补丁只做 `.msp` 增量；还支持的：同 ProductCode 的小版本升级。不支持的：跨语言（不同 `Language` 码）
   的包互相打补丁、把多个补丁排进一个事务（patch sequencing）。
+- 解包只认 `.msi`。本工具产出的 `.exe` 引导包不能直接解，要先管理员运行一次
+  `AdvDemo-setup.exe /layout 目录` 把里面的 MSI 倒出来，再解那个 MSI。
 - 还没做：安装向导自定义页、多语言界面、`.mst` 变换文件编辑。
 - 工具链检测有缓存：如果界面开着的时候才装 WiX，点一次「构建」会重新检测（`detect(refresh=True)`），
   不用重启程序。
