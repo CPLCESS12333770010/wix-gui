@@ -54,10 +54,15 @@ wix-gui 本身由 AI（豆包）根据作者需求生成，作者不主张独立
    说明：wix-tools 目标框架为 .NET 8，运行需要机器上有 .NET 运行时
          （Windows 10/11 常见环境已具备；缺失时请安装 .NET Desktop Runtime 8+）。
 
-3. Python 运行时（PyInstaller 打包内含）
+3. WiX 扩展：WixToolset.UI.wixext、WixToolset.BootstrapperApplications.wixext
+   许可：Microsoft Reciprocal License (MS-RL)
+   形态：未修改，位于 wix-tools\\extensions\\ 目录，仅由 wix.exe 加载。
+   说明：随包提供是为了让没有网络、没有扩展缓存的机器也能生成带安装向导的 MSI。
+
+4. Python 运行时（PyInstaller 打包内含）
    许可：PSF License Agreement
 
-4. PyInstaller 引导代码
+5. PyInstaller 引导代码
    许可：GPL-2.0 with bootloader exception（对打包产物无传染性）
 """
 
@@ -148,6 +153,41 @@ def kill_running_app() -> None:
         pass
 
 
+EXT_NAMES = ("WixToolset.UI.wixext", "WixToolset.BootstrapperApplications.wixext")
+EXT_CACHE = Path(os.environ.get("USERPROFILE", "")) / ".wix" / "extensions"
+
+
+def _cached_ext_dll(name: str) -> Path | None:
+    base = EXT_CACHE / name
+    if not base.is_dir():
+        return None
+    hits = sorted(base.rglob(f"{name}.dll"))
+    return hits[-1] if hits else None
+
+
+def bundle_extensions(target: Path, wix_tools: Path | None) -> list[Path]:
+    """把 WiX 扩展 dll 拷进包里，让离线机器也能勾「安装向导」。
+
+    wix 按名字解析扩展时只认 %USERPROFILE%\\.wix\\extensions 缓存，没有就联网下。
+    这里优先用本机缓存；缓存也没有就用随包 wix 先 `extension add -g` 拉一份。
+    """
+    target.mkdir(parents=True, exist_ok=True)
+    out: list[Path] = []
+    for name in EXT_NAMES:
+        dll = _cached_ext_dll(name)
+        if dll is None and wix_tools is not None:
+            wix = wix_tools / "wix.exe"
+            if not wix.is_file():
+                wix = wix_tools / "any" / "wix.exe"
+            if wix.is_file():
+                subprocess.call([str(wix), "extension", "add", "-g", name])
+                dll = _cached_ext_dll(name)
+        if dll is not None:
+            shutil.copy2(dll, target / dll.name)
+            out.append(target / dll.name)
+    return out
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--onefile", action="store_true", help="打成单个 exe")
@@ -224,6 +264,18 @@ def main() -> int:
             shutil.copy2(licence, target / "OSMFEULA.txt")
     else:
         print("[警告] 未找到 WiX 工具链，打包产物将依赖目标机的 wix 命令。")
+
+    # ---- 随包 WiX 扩展（UI / Burn）----
+    # 不打包的话，别人的机器上勾「安装向导」会报找不到 WixToolset.UI.wixext：
+    # wix 按名字解析扩展时只认 %USERPROFILE%\.wix\extensions 缓存，没有就联网下，
+    # 国内机器下不动 nuget.org 时就是这个错。
+    if app_dir.is_dir():
+        copied = bundle_extensions(app_dir / "wix-tools" / "extensions", wix_tools)
+        if copied:
+            print(f"已内置 WiX 扩展 {len(copied)} 个：{', '.join(Path(p).stem for p in copied)}")
+        else:
+            print("[警告] 没找到 WiX 扩展缓存（%USERPROFILE%\\.wix\\extensions），"
+                  "勾选安装向导的包在离线机器上会失败。")
 
     # ---- 声明与许可 ----
     (app_dir / "THIRD-PARTY-NOTICES.txt").write_text(NOTICES, encoding="utf-8")

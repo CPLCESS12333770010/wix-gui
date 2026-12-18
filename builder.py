@@ -64,6 +64,28 @@ def find_bundled_wix() -> str | None:
     return None
 
 
+def find_bundled_ext(name: str) -> str | None:
+    """随包的 WiX 扩展 dll：<应用目录>\\wix-tools\\extensions\\<name>.dll。
+
+    WiX 4+ 按名字（`-ext WixToolset.UI.wixext`）解析时，会去
+    %USERPROFILE%\\.wix\\extensions 找缓存，没有就从 nuget.org 现下。
+    别人的机器上既没缓存又下不动 nuget，就会报「找不到文件 … wixext」。
+    所以我们把 dll 一起打进包，直接传 dll 的绝对路径，彻底不联网。
+    """
+    for base in _search_dirs():
+        for sub in ("wix-tools/extensions", "wix-tools/extensions/wixext7",
+                    "wix-tools/any/extensions", "extensions", "wixext"):
+            candidate = base / sub / f"{name}.dll"
+            if candidate.is_file():
+                return str(candidate)
+    return None
+
+
+def _ext_arg(ext: str) -> str:
+    """扩展参数：有随包 dll 就用绝对路径，没有才退回按名字（需要联网/缓存）。"""
+    return find_bundled_ext(ext) or ext
+
+
 def detect(refresh: bool = False) -> Toolchain:
     global _cached
     if _cached is not None and not refresh:
@@ -160,7 +182,10 @@ def build_msi(wxs_path: str | Path, msi_path: str | Path, log=print,
         accept_eula(wix)
         args = [wix, "build", str(wxs), "-o", str(msi), "-arch", "x64"]
         for ext in extensions:
-            args += ["-ext", ext]
+            args += ["-ext", _ext_arg(ext)]
+        if find_bundled_wix():
+            # 随包 wix：让它别把扩展又下到用户目录里
+            log(f"$ 扩展：{', '.join(_ext_arg(e) for e in extensions) or '（无）'}")
         if run_step(args, work, log) != 0 or not msi.is_file():
             raise BuildError("wix build 失败，请查看上面的日志。")
         return msi
@@ -191,7 +216,7 @@ def build_bundle(bundle_wxs: str | Path, exe_path: str | Path, log=print) -> Pat
     wix = find_bundled_wix() or shutil.which("wix") or "wix"
     accept_eula(wix)
     exe.parent.mkdir(parents=True, exist_ok=True)
-    args = [wix, "build", str(wxs), "-o", str(exe), "-arch", "x64", "-ext", BA_EXT]
+    args = [wix, "build", str(wxs), "-o", str(exe), "-arch", "x64", "-ext", _ext_arg(BA_EXT)]
     if run_step(args, exe.parent, log) != 0 or not exe.is_file():
         raise BuildError("wix build（引导包）失败，请查看上面的日志。")
     return exe

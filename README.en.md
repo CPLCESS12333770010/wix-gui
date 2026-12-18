@@ -282,6 +282,12 @@ Public key: [`assets/wix-gui-pubkey.asc`](assets/wix-gui-pubkey.asc).
 - Extraction handles `.msi`. A Burn `.exe` bootstrapper is not unpacked directly: run it
   once with `/layout <dir>` (needs elevation) to dump the inner MSI, then extract that.
 - UI is Chinese; this English README covers usage, the interface itself is not localised.
+- Checking the install wizard can fail with **`WixToolset.UI.wixext` not found** on machines
+  without internet: WiX v4+ resolves extensions by name from `%USERPROFILE%\.wix\extensions`
+  and otherwise downloads them from nuget.org. The release build ships
+  `WixToolset.UI.wixext.dll` and `WixToolset.BootstrapperApplications.wixext.dll` in
+  `wix-tools\extensions\` and passes the absolute dll path, so no cache and no network is
+  needed. Running from source, copy those two dlls into `<repo>\wix-tools\extensions\`.
 
 ## 9. License
 

@@ -383,6 +383,12 @@ powershell -ExecutionPolicy Bypass -File tools\sign_release.ps1
 - 还没做：安装向导自定义页、多语言界面、`.mst` 变换文件编辑。
 - 工具链检测有缓存：如果界面开着的时候才装 WiX，点一次「构建」会重新检测（`detect(refresh=True)`），
   不用重启程序。
+- 勾了「安装向导」却提示**找不到 `WixToolset.UI.wixext`**：这是 WiX v4+ 的扩展解析问题——它只认
+  `%USERPROFILE%\.wix\extensions` 缓存，没有就去 nuget.org 现下，国内机器常常下不动。
+  本工具的发行包已经把 `WixToolset.UI.wixext.dll` 和 `WixToolset.BootstrapperApplications.wixext.dll`
+  放在 `wix-tools\extensions\` 里，构建时直接传 dll 绝对路径，不联网也不需要缓存。
+  从源码跑的话，把这两个 dll 复制到 `<仓库>\wix-tools\extensions\` 即可，或先
+  `wix extension add -g WixToolset.UI.wixext` 让它进本机缓存。
 
 ## 九、许可证
 
