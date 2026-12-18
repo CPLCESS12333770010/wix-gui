@@ -19,9 +19,9 @@ from PySide6.QtCore import QThread, QTimer, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QIcon, QTextCharFormat, QTextCursor
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QCheckBox, QComboBox, QFileDialog, QFormLayout,
-    QGroupBox, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMainWindow, QMessageBox,
-    QPushButton, QPlainTextEdit, QSpinBox, QSplitter, QTabWidget, QTableWidget,
-    QTableWidgetItem, QVBoxLayout, QWidget,
+    QFrame, QGroupBox, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMainWindow,
+    QMessageBox, QPushButton, QPlainTextEdit, QScrollArea, QSizePolicy, QSpinBox,
+    QSplitter, QTabWidget, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
 import builder
@@ -324,7 +324,10 @@ class MainWindow(QMainWindow):
         header = table.horizontalHeader()
         header.setSectionResizeMode(QHeaderView.Stretch)
         header.setMinimumSectionSize(90)
-        table.setMinimumHeight(96)
+        # 高度固定在 3 行左右：不给拉伸，窗口变矮时也不会把上面的分组挤扁
+        table.setFixedHeight(118)
+        table.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+        table.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         return table
 
     def _table_buttons(self, table: QTableWidget, sample: list[str]) -> QWidget:
@@ -353,7 +356,8 @@ class MainWindow(QMainWindow):
         return row
 
     def _build_advanced_panel(self) -> QWidget:
-        box = QWidget()
+        inner = QWidget()
+        box = inner
         lay = QVBoxLayout(box)
         lay.setContentsMargins(8, 8, 8, 8)
         lay.setSpacing(6)
@@ -395,8 +399,6 @@ class MainWindow(QMainWindow):
         self.btn_extract = QPushButton("解包 .msi…")
         self.btn_extract.setToolTip("把安装包里的文件原样提取到指定目录（管理安装，不需要管理员）")
         self.btn_extract.clicked.connect(self.on_extract_msi)
-        self.btn_patch = QPushButton("生成增量补丁 .msp…（拿上次的 MSI 做基线）")
-        self.btn_patch.clicked.connect(self.on_make_patch)
         layer = QHBoxLayout()
         layer.addWidget(self.btn_tables)
         layer.addWidget(self.btn_extract)
@@ -440,7 +442,15 @@ class MainWindow(QMainWindow):
         lay.addWidget(self._table_buttons(
             self.tbl_assoc, [".myext", "MyApp.exe", "MyApp 文档"]))
         lay.addStretch(1)
-        return box
+
+        # 内容比窗口高时靠滚动条，而不是把控件压到一起（压扁会出现按钮互相重叠）
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+        scroll.setWidget(inner)
+        scroll.verticalScrollBar().setValue(0)
+        return scroll
 
     def on_import_msi(self) -> None:
         """打开现成 MSI，反解回界面（文件源路径需要再匹配）。"""
