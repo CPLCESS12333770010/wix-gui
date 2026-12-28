@@ -287,7 +287,8 @@ class MainWindow(QMainWindow):
         index = self.cmb_upgrade.findData(project.upgrade_policy)
         if index >= 0:
             self.cmb_upgrade.setCurrentIndex(index)
-        self.chk_ui.setChecked(project.ui_mode != "none")
+        index = self.cmb_ui.findData(project.ui_mode)
+        self.cmb_ui.setCurrentIndex(index if index >= 0 else 0)
         self.chk_bundle.setChecked(project.bundle)
         self._license_rtf = project.license_rtf
         self.lbl_rtf.setText(f"许可协议 RTF：{project.license_rtf}" if project.license_rtf
@@ -362,9 +363,16 @@ class MainWindow(QMainWindow):
         lay.setContentsMargins(8, 8, 8, 8)
         lay.setSpacing(6)
 
-        self.chk_ui = QCheckBox("安装向导（WixUI：选目录 + 许可协议页）")
-        self.chk_ui.setChecked(True)
-        lay.addWidget(self.chk_ui)
+        ui_row = QHBoxLayout()
+        ui_row.addWidget(QLabel("安装界面："))
+        self.cmb_ui = QComboBox()
+        self.cmb_ui.addItem("无（静默安装，不弹向导）", "none")
+        self.cmb_ui.addItem("安装向导：欢迎 → 许可 → 选目录", "install_dir")
+        self.cmb_ui.addItem("安装向导：欢迎 → 许可 → 位置 + 功能树（支持更改/修复/删除）",
+                            "feature_tree")
+        self.cmb_ui.setCurrentIndex(2)
+        ui_row.addWidget(self.cmb_ui, 1)
+        lay.addLayout(ui_row)
 
         rtf_row = QHBoxLayout()
         self.lbl_rtf = QLabel("许可协议 RTF：未选择（用默认占位文本）")
@@ -699,7 +707,7 @@ class MainWindow(QMainWindow):
             install_dir_name=self.edt_dirname.text().strip(),
             scope=self.cmb_scope.currentData(),
             files=list(self.entries),
-            ui_mode="install_dir" if self.chk_ui.isChecked() else "none",
+            ui_mode=self.cmb_ui.currentData() or "none",
             license_rtf=self._license_rtf,
             registry=self.read_registry(),
             envvars=self.read_envvars(),
@@ -909,7 +917,7 @@ class MainWindow(QMainWindow):
             "msi_name": self.edt_msiname.text(),
             "files": [{"source": e.source, "shortcut": e.shortcut,
                        "relative": e.relative} for e in self.entries],
-            "ui_mode": "install_dir" if self.chk_ui.isChecked() else "none",
+            "ui_mode": self.cmb_ui.currentData() or "none",
             "license_rtf": self._license_rtf,
             "bundle": self.chk_bundle.isChecked(),
             "upgrade_policy": self.cmb_upgrade.currentData(),

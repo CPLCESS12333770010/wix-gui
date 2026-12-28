@@ -102,7 +102,7 @@ class Project:
     files: list[FileEntry] = field(default_factory=list)
 
     # ---- 高级选项 ----
-    ui_mode: str = "none"           # none / install_dir（带安装向导）
+    ui_mode: str = "none"           # none / install_dir / feature_tree（带安装向导）
     license_rtf: str = ""           # 许可协议 RTF，用于向导里的协议页
     registry: list[RegEntry] = field(default_factory=list)
     envvars: list[EnvEntry] = field(default_factory=list)
@@ -149,7 +149,7 @@ class Project:
                 errors.append(f"安装路径重复（{rel or f.name}）：{seen[deployed]} 与 {f.source}")
             else:
                 seen[deployed] = f.source
-        if self.ui_mode not in ("none", "install_dir"):
+        if self.ui_mode not in ("none", "install_dir", "feature_tree"):
             errors.append(f"未知的安装界面类型：{self.ui_mode}")
         if self.upgrade_policy not in ("block", "same", "downgrade"):
             errors.append(f"未知的版本迁移策略：{self.upgrade_policy}")
@@ -359,6 +359,16 @@ def _extra_component_groups(project: Project, comps) -> tuple[list[str], list[st
     return lines, refs
 
 
+def ui_id(project: Project) -> str:
+    """ui_mode → WixUI 界面集名字。
+
+    install_dir  = 欢迎/许可/选目录 → 装完即止；第二次运行只能修复或删除（WixUI 会置 ARPNOMODIFY）。
+    feature_tree = 欢迎/许可/自定义（位置 + 功能树）→ 第二次运行可选「更改/修复/删除」，
+                   跟 LibreOffice 那种维护界面一致。
+    """
+    return "WixUI_FeatureTree" if project.ui_mode == "feature_tree" else "WixUI_InstallDir"
+
+
 def upgrade_line(project: Project) -> str:
     """MajorUpgrade 元素，按版本迁移策略加属性。"""
     parts = ['<MajorUpgrade DowngradeErrorMessage="已安装更新版本，请先卸载。"']
@@ -397,8 +407,9 @@ def build_wxs_v4(project: Project) -> str:
         if project.license_rtf:
             add(f'    <WixVariable Id="WixUILicenseRtf" '
                 f'Value="{escape(project.license_rtf)}" />')
-        add('    <ui:WixUI Id="WixUI_InstallDir" />')
-        add('    <Property Id="WIXUI_INSTALLDIR" Value="INSTALLFOLDER" />')
+        add(f'    <ui:WixUI Id="{ui_id(project)}" />')
+        if project.ui_mode == "install_dir":
+            add('    <Property Id="WIXUI_INSTALLDIR" Value="INSTALLFOLDER" />')
 
     root = "ProgramFiles6432Folder" if project.scope == "perMachine" else "LocalAppDataFolder"
     add(f'    <StandardDirectory Id="{root}">')
@@ -505,8 +516,9 @@ def build_wxs_v3(project: Project) -> str:
         if project.license_rtf:
             add(f'    <WixVariable Id="WixUILicenseRtf" '
                 f'Value="{escape(project.license_rtf)}" />')
-        add('    <UIRef Id="WixUI_InstallDir" />')
-        add('    <Property Id="WIXUI_INSTALLDIR" Value="INSTALLFOLDER" />')
+        add(f'    <UIRef Id="{ui_id(project)}" />')
+        if project.ui_mode == "install_dir":
+            add('    <Property Id="WIXUI_INSTALLDIR" Value="INSTALLFOLDER" />')
 
     root = "ProgramFiles64Folder" if project.scope == "perMachine" else "LocalAppDataFolder"
     add('    <Directory Id="TARGETDIR" Name="SourceDir">')
@@ -754,7 +766,14 @@ def parse_wxs(text: str) -> Project:
     # ---- 安装向导 / 许可协议
     ui_tags = [e for e in root.iter() if _split_tag(e.tag)[1] == "WixUI"]
     loose_ui = [e for e in root.iter() if _split_tag(e.tag)[1] == "UIRef"]
-    project.ui_mode = "install_dir" if (ui_tags or loose_ui) else "none"
+    if ui_tags or loose_ui:
+        ids = [attr(e, "Id") for e in ui_tags + loose_ui]
+        project.ui_mode = ("feature_tree"
+                           if any("FeatureTree" in (i or "") or "Features" == (i or "")
+                                  for i in ids)
+                           else "install_dir")
+    else:
+        project.ui_mode = "none"
     for var in root.iter(f"{{{ns}}}WixVariable" if ns else "WixVariable"):
         if attr(var, "Id") == "WixUILicenseRtf":
             project.license_rtf = attr(var, "Value")

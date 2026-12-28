@@ -180,7 +180,8 @@ def build_msi(wxs_path: str | Path, msi_path: str | Path, log=print,
     if tool.kind == "v4":
         wix = find_bundled_wix() or shutil.which("wix") or "wix"
         accept_eula(wix)
-        args = [wix, "build", str(wxs), "-o", str(msi), "-arch", "x64"]
+        args = [wix, "build", str(wxs), "-o", str(msi), "-arch", "x64",
+                "-culture", "zh-CN"]
         for ext in extensions:
             args += ["-ext", _ext_arg(ext)]
         if find_bundled_wix():

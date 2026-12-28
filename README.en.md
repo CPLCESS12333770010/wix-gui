@@ -76,7 +76,7 @@ into the exe.
 
 | Capability | What it writes |
 | --- | --- |
-| Install wizard | `ui:WixUI Id="WixUI_InstallDir"` + `WIXUI_INSTALLDIR` (dir selection page, licence page, next/back) |
+| Install wizard | pick a mode under "install UI": `WixUI_FeatureTree` (default; location + feature tree, maintenance gives Change/Repair/Remove) or `WixUI_InstallDir` + `WIXUI_INSTALLDIR` (dir page only). Built with `-culture zh-CN`, so the wizard is in Simplified Chinese |
 | Licence page | `WixVariable Id="WixUILicenseRtf"` bound to your `.rtf` |
 | Registry | a `RegistryComponents` group of `RegistryKey`/`RegistryValue` |
 | Environment | an `EnvComponents` group, removed again on uninstall |

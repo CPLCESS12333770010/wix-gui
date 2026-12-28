@@ -161,13 +161,22 @@ wix-gui releases <wix-gui@users.noreply.github.com>
 
 | 能力 | 怎么用 | 生成的 WiX |
 | --- | --- | --- |
-| 安装向导 | 勾上「安装向导」（默认开） | `ui:WixUI WixUI_InstallDir` + `WIXUI_INSTALLDIR`，装的时候能选目录、看许可、有上一步/下一步 |
+| 安装向导 | 在「安装界面」里选一种（默认「位置 + 功能树」） | 见下方两种向导 |
 | 许可协议页 | `选择 RTF…` 挑一个 .rtf | `WixVariable WixUILicenseRtf` |
 | 注册表写入 | 填根键 / 键路径 / 值名 / 值 / 类型（`string` `integer` `expandable`） | 一组 `RegistryComponents` 组件 |
 | 环境变量 | 名称 / 值 / 用户或系统 / 是否追加到 PATH | 一组 `EnvComponents` 组件（卸载时自动删） |
 | 文件关联 | 扩展名 / 目标 exe 的安装相对路径 / 描述 | 写 `Software\Classes\.ext` 与 `...\shell\open\command` |
 | 引导安装包 | 勾上「同时产出 .exe」 | 用 Burn 把 msi 包成 `<名字>-setup.exe`，双击即装 |
 | 绿色版 | 点「导出绿色版 ZIP」 | 按安装目录结构打 zip，解压即用、不写注册表 |
+
+### 两种安装向导（界面全中文）
+
+| 模式 | 第一次运行 | 第二次运行（已装过） | 生成的 WiX |
+| --- | --- | --- | --- |
+| 位置 + 功能树（默认） | 欢迎 → 许可 → 自定义（位置、功能树、磁盘占用）→ 准备 → 完成 | 维护欢迎 → **更改 / 修复 / 删除**（三个都可点） | `ui:WixUI Id="WixUI_FeatureTree"` |
+| 选目录 | 欢迎 → 许可 → 选目录 → 准备 → 完成 | 维护欢迎 → 修复 / 删除（WixUI 会置 `ARPNOMODIFY=1`，「更改」灰掉） | `ui:WixUI Id="WixUI_InstallDir"` + `WIXUI_INSTALLDIR` |
+
+构建时统一带 `-culture zh-CN`，所以向导文字是简体中文；`wix build` 的默认文化是英文，不传就会显示英文。
 
 ### 打开现成 MSI 反解回界面 / 打增量补丁
 
@@ -380,7 +389,8 @@ powershell -ExecutionPolicy Bypass -File tools\sign_release.ps1
   的包互相打补丁、把多个补丁排进一个事务（patch sequencing）。
 - 解包只认 `.msi`。本工具产出的 `.exe` 引导包不能直接解，要先管理员运行一次
   `AdvDemo-setup.exe /layout 目录` 把里面的 MSI 倒出来，再解那个 MSI。
-- 还没做：安装向导自定义页、多语言界面、`.mst` 变换文件编辑。
+- 还没做：安装向导自定义页（自己排对话框）、`.mst` 变换文件编辑。界面语言目前固定简体中文
+  （`-culture zh-CN`），不提供英文/多语言切换。
 - 工具链检测有缓存：如果界面开着的时候才装 WiX，点一次「构建」会重新检测（`detect(refresh=True)`），
   不用重启程序。
 - 勾了「安装向导」却提示**找不到 `WixToolset.UI.wixext`**：这是 WiX v4+ 的扩展解析问题——它只认
