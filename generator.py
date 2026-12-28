@@ -110,6 +110,9 @@ class Project:
     bundle: bool = False            # 额外产出 .exe 引导安装包（Burn）
     upgrade_policy: str = "block"   # block: 装低版本报错 / same: 允许同版本重装
                                     # downgrade: 允许降级覆盖
+    welcome_title: str = ""         # 欢迎页大标题，空 = 用默认「欢迎使用 [ProductName] 安装向导」
+    dialog_bmp: str = ""            # 欢迎/维护页左侧图（493×312）
+    banner_bmp: str = ""            # 各页顶部横幅（493×58）
 
     def __post_init__(self) -> None:
         if not self.install_dir_name:
@@ -155,6 +158,9 @@ class Project:
             errors.append(f"未知的版本迁移策略：{self.upgrade_policy}")
         if self.license_rtf and not os.path.isfile(self.license_rtf):
             errors.append(f"许可协议 RTF 不存在：{self.license_rtf}")
+        for label, path in (("左侧图", self.dialog_bmp), ("顶部横幅", self.banner_bmp)):
+            if path and not os.path.isfile(path):
+                errors.append(f"{label}不存在：{path}")
         names = {e.relative.replace("\\", "/").strip("/") or e.name for e in self.files}
         for item in self.registry:
             if not item.key.strip():
@@ -369,6 +375,29 @@ def ui_id(project: Project) -> str:
     return "WixUI_FeatureTree" if project.ui_mode == "feature_tree" else "WixUI_InstallDir"
 
 
+def build_wxl(project: Project) -> str | None:
+    """生成界面文案的本地化文件；没有自定义标题时返回 None。
+
+    覆盖的 Id 是 WixUI 扩展里真实存在的：
+    WelcomeDlgTitle / MaintenanceWelcomeDlgTitle / ExitDialogTitle。
+    标题后面的 [ProductName] 仍然可用，写不写都行。
+    """
+    title = (project.welcome_title or "").strip()
+    if not title:
+        return None
+    heading = "{\\WixUI_Font_Bigger}" + escape(title)
+    lines = [
+        '<?xml version="1.0" encoding="utf-8"?>',
+        '<WixLocalization Culture="zh-CN" Codepage="936" '
+        'xmlns="http://wixtoolset.org/schemas/v4/wxl">',
+        f'  <String Id="WelcomeDlgTitle" Value="{heading}" />',
+        f'  <String Id="MaintenanceWelcomeDlgTitle" Value="{heading}" />',
+        f'  <String Id="ExitDialogTitle" Value="{heading}" />',
+        '</WixLocalization>',
+    ]
+    return "\n".join(lines) + "\n"
+
+
 def upgrade_line(project: Project) -> str:
     """MajorUpgrade 元素，按版本迁移策略加属性。"""
     parts = ['<MajorUpgrade DowngradeErrorMessage="已安装更新版本，请先卸载。"']
@@ -410,6 +439,12 @@ def build_wxs_v4(project: Project) -> str:
         add(f'    <ui:WixUI Id="{ui_id(project)}" />')
         if project.ui_mode == "install_dir":
             add('    <Property Id="WIXUI_INSTALLDIR" Value="INSTALLFOLDER" />')
+        if project.banner_bmp:
+            add(f'    <WixVariable Id="WixUIBannerBmp" '
+                f'Value="{escape(project.banner_bmp)}" />')
+        if project.dialog_bmp:
+            add(f'    <WixVariable Id="WixUIDialogBmp" '
+                f'Value="{escape(project.dialog_bmp)}" />')
 
     root = "ProgramFiles6432Folder" if project.scope == "perMachine" else "LocalAppDataFolder"
     add(f'    <StandardDirectory Id="{root}">')
@@ -519,6 +554,12 @@ def build_wxs_v3(project: Project) -> str:
         add(f'    <UIRef Id="{ui_id(project)}" />')
         if project.ui_mode == "install_dir":
             add('    <Property Id="WIXUI_INSTALLDIR" Value="INSTALLFOLDER" />')
+        if project.banner_bmp:
+            add(f'    <WixVariable Id="WixUIBannerBmp" '
+                f'Value="{escape(project.banner_bmp)}" />')
+        if project.dialog_bmp:
+            add(f'    <WixVariable Id="WixUIDialogBmp" '
+                f'Value="{escape(project.dialog_bmp)}" />')
 
     root = "ProgramFiles64Folder" if project.scope == "perMachine" else "LocalAppDataFolder"
     add('    <Directory Id="TARGETDIR" Name="SourceDir">')
@@ -777,6 +818,10 @@ def parse_wxs(text: str) -> Project:
     for var in root.iter(f"{{{ns}}}WixVariable" if ns else "WixVariable"):
         if attr(var, "Id") == "WixUILicenseRtf":
             project.license_rtf = attr(var, "Value")
+        elif attr(var, "Id") == "WixUIDialogBmp":
+            project.dialog_bmp = attr(var, "Value")
+        elif attr(var, "Id") == "WixUIBannerBmp":
+            project.banner_bmp = attr(var, "Value")
     return project
 
 

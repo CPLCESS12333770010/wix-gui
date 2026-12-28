@@ -78,6 +78,7 @@ into the exe.
 | --- | --- |
 | Install wizard | pick a mode under "install UI": `WixUI_FeatureTree` (default; location + feature tree, maintenance gives Change/Repair/Remove) or `WixUI_InstallDir` + `WIXUI_INSTALLDIR` (dir page only). Built with `-culture zh-CN`, so the wizard is in Simplified Chinese |
 | Licence page | `WixVariable Id="WixUILicenseRtf"` bound to your `.rtf` |
+| Wizard look | custom welcome title (generated `ui.wxl` overriding `WelcomeDlgTitle` / `MaintenanceWelcomeDlgTitle` / `ExitDialogTitle`), plus `WixUIDialogBmp` (493×312) and `WixUIBannerBmp` (493×58); any png/jpg is auto-cropped to the right size and saved as BMP |
 | Registry | a `RegistryComponents` group of `RegistryKey`/`RegistryValue` |
 | Environment | an `EnvComponents` group, removed again on uninstall |
 | File association | `Software\Classes\.ext` + `...\shell\open\command` |

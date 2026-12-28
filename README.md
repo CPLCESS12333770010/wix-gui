@@ -178,6 +178,18 @@ wix-gui releases <wix-gui@users.noreply.github.com>
 
 构建时统一带 `-culture zh-CN`，所以向导文字是简体中文；`wix build` 的默认文化是英文，不传就会显示英文。
 
+### 自定义欢迎页标题和图片
+
+「高级选项」里这两种向导都能改外观：
+
+| 控件 | 作用 | 生成的 WiX |
+| --- | --- | --- |
+| 欢迎页标题 | 欢迎页 / 维护页 / 完成页的大标题，可写 `[ProductName]`；留空用默认「欢迎使用 [ProductName] 安装向导」 | 自动生成 `ui.wxl`，覆盖 `WelcomeDlgTitle`、`MaintenanceWelcomeDlgTitle`、`ExitDialogTitle`，构建时 `-loc` 传进去 |
+| 左侧大图 | 欢迎页左边那张竖图，**493×312** | `WixVariable Id="WixUIDialogBmp"` |
+| 顶部横幅 | 每页顶部的窄条，**493×58** | `WixVariable Id="WixUIBannerBmp"` |
+
+两张图随便丢一张 png / jpg / bmp 进去就行：构建时会**等比放大铺满 → 居中裁剪 → 存成 BMP**（MSI 位图控件只吃 BMP，尺寸不对会显示错位），产物落在输出目录的 `ui-dialog.bmp` / `ui-banner.bmp`。
+
 ### 打开现成 MSI 反解回界面 / 打增量补丁
 
 「高级选项」页的 **已有安装包 / 升级补丁** 一块：

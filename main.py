@@ -28,6 +28,7 @@ import builder
 import generator
 import msi_import
 import patch
+import uiassets
 from generator import FileEntry, Project
 
 APP_TITLE = "WiX GUI —— Qt6 安装包工装"
@@ -67,6 +68,11 @@ class BuildWorker(QThread):
         try:
             project = self.project
             syntax = builder.wxs_syntax(refresh=True)
+            if project.ui_mode != "none":
+                # 用户给的图先裁成 MSI 要的 493×312 / 493×58 BMP
+                dialog_bmp, banner_bmp = uiassets.prepare_ui_images(
+                    project.dialog_bmp, project.banner_bmp, self.out_dir)
+                project.dialog_bmp, project.banner_bmp = dialog_bmp, banner_bmp
             text = (generator.build_wxs_v3(project) if syntax == "v3"
                     else generator.build_wxs_v4(project))
             wxs = self.out_dir / "main.wxs"
@@ -76,8 +82,15 @@ class BuildWorker(QThread):
             extensions: tuple[str, ...] = ()
             if project.ui_mode != "none" and syntax != "v3":
                 extensions = (builder.UI_EXT,)
+            loc = None
+            wxl_text = generator.build_wxl(project)
+            if wxl_text:
+                loc = self.out_dir / "ui.wxl"
+                loc.write_text(wxl_text, encoding="utf-8")
+                self.log_line.emit(f"[OK] 界面文案 {loc.name}（自定义标题）")
             msi = self.out_dir / f"{self.msi_stem}.msi"
-            builder.build_msi(wxs, msi, log=self.log_line.emit, extensions=extensions)
+            builder.build_msi(wxs, msi, log=self.log_line.emit,
+                              extensions=extensions, loc=loc)
             self.log_line.emit(f"[OK] MSI：{msi}")
 
             if project.bundle:
@@ -291,6 +304,15 @@ class MainWindow(QMainWindow):
         self.cmb_ui.setCurrentIndex(index if index >= 0 else 0)
         self.chk_bundle.setChecked(project.bundle)
         self._license_rtf = project.license_rtf
+        self.edt_title.setText(project.welcome_title)
+        self._dialog_bmp = project.dialog_bmp
+        self._banner_bmp = project.banner_bmp
+        self.lbl_dialog_bmp.setText(f"左侧大图：{project.dialog_bmp}"
+                                    if project.dialog_bmp
+                                    else "左侧大图：未选择（用 WiX 默认图）｜493×312")
+        self.lbl_banner_bmp.setText(f"顶部横幅：{project.banner_bmp}"
+                                    if project.banner_bmp
+                                    else "顶部横幅：未选择（用 WiX 默认图）｜493×58")
         self.lbl_rtf.setText(f"许可协议 RTF：{project.license_rtf}" if project.license_rtf
                              else "许可协议 RTF：未选择（用默认占位文本）")
         self.entries = list(project.files)
@@ -373,6 +395,33 @@ class MainWindow(QMainWindow):
         self.cmb_ui.setCurrentIndex(2)
         ui_row.addWidget(self.cmb_ui, 1)
         lay.addLayout(ui_row)
+
+        title_row = QHBoxLayout()
+        title_row.addWidget(QLabel("欢迎页标题："))
+        self.edt_title = QLineEdit()
+        self.edt_title.setPlaceholderText("留空 = 默认「欢迎使用 [ProductName] 安装向导」")
+        title_row.addWidget(self.edt_title, 1)
+        lay.addLayout(title_row)
+
+        bmp_row = QHBoxLayout()
+        self._dialog_bmp = ""
+        self._banner_bmp = ""
+        self.lbl_dialog_bmp = QLabel("左侧大图：未选择（用 WiX 默认图）｜493×312")
+        self.lbl_dialog_bmp.setWordWrap(True)
+        btn_dialog = QPushButton("选择…")
+        btn_dialog.clicked.connect(self.on_pick_dialog_bmp)
+        bmp_row.addWidget(self.lbl_dialog_bmp, 1)
+        bmp_row.addWidget(btn_dialog)
+        lay.addLayout(bmp_row)
+
+        banner_row = QHBoxLayout()
+        self.lbl_banner_bmp = QLabel("顶部横幅：未选择（用 WiX 默认图）｜493×58")
+        self.lbl_banner_bmp.setWordWrap(True)
+        btn_banner = QPushButton("选择…")
+        btn_banner.clicked.connect(self.on_pick_banner_bmp)
+        banner_row.addWidget(self.lbl_banner_bmp, 1)
+        banner_row.addWidget(btn_banner)
+        lay.addLayout(banner_row)
 
         rtf_row = QHBoxLayout()
         self.lbl_rtf = QLabel("许可协议 RTF：未选择（用默认占位文本）")
@@ -566,6 +615,24 @@ class MainWindow(QMainWindow):
         self._license_rtf = path
         self.lbl_rtf.setText(f"许可协议 RTF：{path}")
 
+    def on_pick_dialog_bmp(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(
+            self, "选择欢迎页左侧图（会裁成 493×312）", str(HERE),
+            "图片 (*.png *.jpg *.jpeg *.bmp *.webp)")
+        if not path:
+            return
+        self._dialog_bmp = path
+        self.lbl_dialog_bmp.setText(f"左侧大图：{path}（构建时裁成 493×312 BMP）")
+
+    def on_pick_banner_bmp(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(
+            self, "选择顶部横幅（会裁成 493×58）", str(HERE),
+            "图片 (*.png *.jpg *.jpeg *.bmp *.webp)")
+        if not path:
+            return
+        self._banner_bmp = path
+        self.lbl_banner_bmp.setText(f"顶部横幅：{path}（构建时裁成 493×58 BMP）")
+
     @staticmethod
     def _cell(table: QTableWidget, row: int, col: int) -> str:
         item = table.item(row, col)
@@ -714,6 +781,9 @@ class MainWindow(QMainWindow):
             assocs=self.read_assocs(),
             bundle=self.chk_bundle.isChecked(),
             upgrade_policy=self.cmb_upgrade.currentData(),
+            welcome_title=self.edt_title.text().strip(),
+            dialog_bmp=self._dialog_bmp,
+            banner_bmp=self._banner_bmp,
         )
         errors = project.validate()
         if errors:
@@ -919,6 +989,9 @@ class MainWindow(QMainWindow):
                        "relative": e.relative} for e in self.entries],
             "ui_mode": self.cmb_ui.currentData() or "none",
             "license_rtf": self._license_rtf,
+            "welcome_title": self.edt_title.text(),
+            "dialog_bmp": self._dialog_bmp,
+            "banner_bmp": self._banner_bmp,
             "bundle": self.chk_bundle.isChecked(),
             "upgrade_policy": self.cmb_upgrade.currentData(),
             "registry": [vars(r) for r in self.read_registry()],
@@ -968,6 +1041,9 @@ class MainWindow(QMainWindow):
             files=entries,
             ui_mode=str(data.get("ui_mode", "install_dir")),
             license_rtf=str(data.get("license_rtf") or ""),
+            welcome_title=str(data.get("welcome_title") or ""),
+            dialog_bmp=str(data.get("dialog_bmp") or ""),
+            banner_bmp=str(data.get("banner_bmp") or ""),
             bundle=bool(data.get("bundle", False)),
             upgrade_policy=str(data.get("upgrade_policy", "block")),
         )

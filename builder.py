@@ -160,10 +160,11 @@ def accept_eula(wix: str) -> None:
 
 
 def build_msi(wxs_path: str | Path, msi_path: str | Path, log=print,
-              extensions: tuple[str, ...] = ()) -> Path:
+              extensions: tuple[str, ...] = (), loc: str | Path | None = None) -> Path:
     """编译 wxs → msi，返回产物路径。log 是接收每一行日志的回调。
 
     extensions 只在 WiX v4+ 下以 `-ext 名字` 传入（V3 用 WixUIExtension 老名字，已内置）。
+    loc 是可选的 .wxl 本地化文件（用来改欢迎页标题等界面文案）。
     """
     wxs = Path(wxs_path).resolve()
     msi = Path(msi_path).resolve()
@@ -182,6 +183,8 @@ def build_msi(wxs_path: str | Path, msi_path: str | Path, log=print,
         accept_eula(wix)
         args = [wix, "build", str(wxs), "-o", str(msi), "-arch", "x64",
                 "-culture", "zh-CN"]
+        if loc:
+            args += ["-loc", str(loc)]
         for ext in extensions:
             args += ["-ext", _ext_arg(ext)]
         if find_bundled_wix():
