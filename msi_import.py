@@ -60,7 +60,9 @@ _STANDARD_DIRS = {
 
 
 class MsiReadError(RuntimeError):
-    pass
+    def __init__(self, message: str, code: int = 0):
+        super().__init__(message)
+        self.code = code
 
 
 def _record_fields(handle, count: int) -> list[str]:
@@ -82,7 +84,7 @@ def _query(db, sql: str, columns: int) -> list[list[str]]:
     view = wintypes.HANDLE()
     code = _msi.MsiDatabaseOpenViewW(db, sql, ctypes.byref(view))
     if code != 0:
-        raise MsiReadError(f"MSI 查询失败（{code}）：{sql}")
+        raise MsiReadError(f"MSI 查询失败（{code}）：{sql}", code)
     rows: list[list[str]] = []
     try:
         if _msi.MsiViewExecute(view, None) != 0:
@@ -101,6 +103,21 @@ def _query(db, sql: str, columns: int) -> list[list[str]]:
     finally:
         _msi.MsiCloseHandle(view)
     return rows
+
+
+def _query_optional(db, sql: str, columns: int) -> list[list[str]]:
+    """查一个可选表。
+
+    MSI 里没有这张表时 MsiDatabaseOpenView 返回 1615（SQL 无效），
+    这时候应当当成「这张表是空的」，而不是把整个导入判失败 ——
+    例如没有环境变量的包就没有 Environment 表，没有向导的包就没有 Dialog 表。
+    """
+    try:
+        return _query(db, sql, columns)
+    except MsiReadError as exc:
+        if exc.code == 1615:
+            return []
+        raise
 
 
 def read_properties(path: str | Path) -> dict[str, str]:
@@ -163,14 +180,11 @@ def read_msi(path: str | Path) -> Project:
         components = {row[0]: row[1]
                       for row in _query(db, "SELECT `Component`,`Directory_` FROM `Component`", 2)}
         files = _query(db, "SELECT `File`,`Component_`,`FileName` FROM `File`", 3)
-        shortcuts = _query(db, "SELECT `Shortcut`,`Directory_`,`Name`,`Component_`,`Target` "
-                               "FROM `Shortcut`", 5)
-        registry = _query(db, "SELECT `Registry`,`Root`,`Key`,`Name`,`Value` FROM `Registry`", 5)
-        envs = _query(db, "SELECT `Environment`,`Name`,`Value` FROM `Environment`", 3)
-        try:
-            dialogs = {row[0] for row in _query(db, "SELECT `Dialog` FROM `Dialog`", 1)}
-        except MsiReadError:
-            dialogs = set()
+        shortcuts = _query_optional(db, "SELECT `Shortcut`,`Directory_`,`Name`,`Component_`,`Target` "
+                                        "FROM `Shortcut`", 5)
+        registry = _query_optional(db, "SELECT `Registry`,`Root`,`Key`,`Name`,`Value` FROM `Registry`", 5)
+        envs = _query_optional(db, "SELECT `Environment`,`Name`,`Value` FROM `Environment`", 3)
+        dialogs = {row[0] for row in _query_optional(db, "SELECT `Dialog` FROM `Dialog`", 1)}
     finally:
         _msi.MsiCloseHandle(db)
 
@@ -251,8 +265,12 @@ def read_msi(path: str | Path) -> Project:
         project.envvars.append(EnvEntry(name=clean, value=value or "",
                                         system=system, append=append))
 
-    project.ui_mode = "install_dir" if ("InstallDirDlg" in dialogs
-                                        or "WIXUI_INSTALLDIR" in props) else "none"
+    if "InstallDirDlg" in dialogs or "WIXUI_INSTALLDIR" in props:
+        project.ui_mode = "install_dir"
+    elif "CustomizeDlg" in dialogs or "FeaturesDlg" in dialogs:
+        project.ui_mode = "feature_tree"
+    else:
+        project.ui_mode = "none"
     return project
 
 
